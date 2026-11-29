@@ -10,3 +10,5 @@ web/dist/
 App/PDFMarkup.xcodeproj/
 App/Generated/
 dist/
+# build logs from the old MakeiOSDeploy.sh (logs now go to ~/.claude/scripts/logs/ios)
+build_log.txt
