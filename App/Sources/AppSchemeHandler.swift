@@ -1,5 +1,6 @@
 import Foundation
 import UniformTypeIdentifiers
+import PDFMarkupCore
 import WebKit
 
 /// Serves the bundled web core and the open PDF over `pdfmarkup://app/…` (§4: PDF bytes go to the web
@@ -9,7 +10,7 @@ import WebKit
 final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "pdfmarkup"
     static let host = "app"
-    static let documentPrefix = "/__document__/"
+    static let documentPrefix = WebBundleRoute.documentPrefix
     static var indexURL: URL {
         // Built from constants; force-unwrap avoided.
         URL(string: "\(scheme)://\(host)/index.html") ?? URL(fileURLWithPath: "/")
@@ -38,24 +39,22 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
             urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
             return
         }
-        let path = url.path
-        if path.hasPrefix(Self.documentPrefix) {
-            let token = String(path.dropFirst(Self.documentPrefix.count)).replacingOccurrences(of: ".pdf", with: "")
+        switch WebBundleRoute.resolve(urlPath: url.path, webRoot: webRoot) {
+        case let .document(token):
             guard let data = documents[token] else {
                 respond(urlSchemeTask, url: url, status: 404, mime: "text/plain", data: Data())
                 return
             }
             respond(urlSchemeTask, url: url, status: 200, mime: "application/pdf", data: data)
-            return
-        }
-        let relative = path == "/" || path.isEmpty ? "index.html" : String(path.drop(while: { $0 == "/" }))
-        let fileURL = webRoot.appendingPathComponent(relative).standardizedFileURL
-        // Refuse anything that escapes the bundled web folder.
-        guard fileURL.path.hasPrefix(webRoot.path + "/"), let data = try? Data(contentsOf: fileURL) else {
+        case let .file(fileURL):
+            guard let data = try? Data(contentsOf: fileURL) else {
+                respond(urlSchemeTask, url: url, status: 404, mime: "text/plain", data: Data())
+                return
+            }
+            respond(urlSchemeTask, url: url, status: 200, mime: Self.mimeType(for: fileURL), data: data)
+        case .notFound:
             respond(urlSchemeTask, url: url, status: 404, mime: "text/plain", data: Data())
-            return
         }
-        respond(urlSchemeTask, url: url, status: 200, mime: Self.mimeType(for: fileURL), data: data)
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}

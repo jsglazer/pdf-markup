@@ -4,54 +4,147 @@ import Foundation
 /// with a coordinated write, tracks the web core's dirty state, and implements the D8 flush points
 /// (background, close, foreground conflict). Transport-agnostic: tests drive it with
 /// `MemoryBridgeTransport`.
+///
+/// Session I/O runs on the session's own queue, in arrival order (`runInOrder`); the controller only
+/// hops back to the main actor to update state and reply. Every flush is bounded by `flushTimeout`, and
+/// a failed send or a dead WebContent process releases it at once, so no caller can wait forever.
 @MainActor
 public final class DocumentBridgeController {
+    public static let defaultFlushTimeout: Duration = .seconds(5)
+
     public let session: DocumentSession
     private let transport: BridgeTransport
     private let pdfURLForWeb: String
     private let platform: BridgePlatform
+    private let flushTimeout: Duration
     private var nextFlush = 1
     private var pendingFlushes: [String: CheckedContinuation<Bool, Never>] = [:]
+    private var flushTimeouts: [String: Task<Void, Never>] = [:]
+    /// The last queued session operation; each new one waits for it, so I/O keeps message order.
+    private var ioTail: Task<Void, Never>?
+    private var closeTask: Task<Void, Never>?
     public private(set) var webIsReady = false
     public private(set) var webHasDirtyPages = false
+    public private(set) var isClosed = false
+    /// Mirror of the session's storage mode, kept on the main actor for the UI.
+    public private(set) var storageMode: StorageMode
 
     /// Called on main for exports, logs and storage-mode changes; set by the app shell.
     public var onExportReady: ((String, Data) -> Void)?
     public var onExportFailed: ((String) -> Void)?
     public var onLog: ((BridgeLogLevel, String) -> Void)?
     public var onStorageModeChange: ((StorageMode) -> Void)?
+    /// Something the user should know but that does not stop work (e.g. markup recovered from an
+    /// earlier version of the PDF).
+    public var onNotice: ((String) -> Void)?
+    /// The document cannot be used (e.g. bridge protocol mismatch).
+    public var onFatalError: ((String) -> Void)?
 
-    public init(session: DocumentSession, transport: BridgeTransport, pdfURLForWeb: String, platform: BridgePlatform) {
+    public init(
+        session: DocumentSession,
+        transport: BridgeTransport,
+        pdfURLForWeb: String,
+        platform: BridgePlatform,
+        initialStorageMode: StorageMode = .sibling,
+        flushTimeout: Duration = DocumentBridgeController.defaultFlushTimeout
+    ) {
         self.session = session
         self.transport = transport
         self.pdfURLForWeb = pdfURLForWeb
         self.platform = platform
+        self.flushTimeout = flushTimeout
+        storageMode = initialStorageMode
         transport.onReceive = { [weak self] message in self?.handle(message) }
+        transport.onSendFailed = { [weak self] message, reason in self?.sendFailed(message, reason: reason) }
     }
+
+    // MARK: Ordered session I/O
+
+    /// Runs `work` after every previously queued operation. The session calls inside it execute on the
+    /// session's queue; the rest of `work` runs on the main actor.
+    @discardableResult
+    private func runInOrder<T: Sendable>(_ work: @escaping @MainActor (DocumentSession) async -> T) -> Task<T, Never> {
+        let previous = ioTail
+        let session = session
+        let task = Task { @MainActor in
+            await previous?.value
+            return await work(session)
+        }
+        ioTail = Task { _ = await task.value }
+        return task
+    }
+
+    /// Waits until every queued session operation has finished.
+    public func drainIO() async {
+        while let tail = ioTail {
+            await tail.value
+            if ioTail == tail { ioTail = nil }
+        }
+    }
+
+    /// `drainIO()`, bounded: true when the queue emptied within `limit`.
+    private func waitForIO(atMost limit: Duration) async -> Bool {
+        let gate = OnceGate()
+        return await withCheckedContinuation { continuation in
+            Task { @MainActor [weak self] in
+                await self?.drainIO()
+                if gate.open() { continuation.resume(returning: true) }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                if gate.open() { continuation.resume(returning: false) }
+            }
+        }
+    }
+
+    private func applyStorageMode(_ mode: StorageMode) {
+        guard mode != storageMode else { return }
+        storageMode = mode
+        onStorageModeChange?(mode)
+    }
+
+    // MARK: Web → native
 
     private func handle(_ message: WebToNativeMessage) {
         switch message {
-        case .ready:
+        case let .ready(protocolVersion):
+            guard !isClosed else { return }
+            guard protocolVersion == BridgeProtocol.version else {
+                webIsReady = false
+                let text = "The embedded web core speaks bridge protocol v\(protocolVersion), "
+                    + "but this app expects v\(BridgeProtocol.version). Reinstall the app."
+                onLog?(.error, text)
+                onFatalError?(text)
+                return
+            }
             webIsReady = true
-            let opened = session.open()
-            onStorageModeChange?(opened.storageMode)
-            transport.send(.openDocument(
-                pdfURL: pdfURLForWeb,
-                fileName: session.document.fileName,
-                sha256: session.document.sha256,
-                sidecarJSON: opened.sidecarJSON,
-                platform: platform,
-                storageMode: opened.storageMode
-            ))
+            runInOrder { [weak self] session in
+                let opened = await session.open()
+                guard let self, !self.isClosed else { return }
+                self.applyStorageMode(opened.storageMode)
+                if opened.recoveredFromEarlierPDFVersion {
+                    self.onNotice?("This PDF changed since it was last marked up. The markup saved for the earlier version was loaded; check that it still lines up.")
+                }
+                self.transport.send(.openDocument(
+                    pdfURL: self.pdfURLForWeb,
+                    fileName: session.document.fileName,
+                    sha256: session.document.sha256,
+                    sidecarJSON: opened.sidecarJSON,
+                    platform: self.platform,
+                    storageMode: opened.storageMode
+                ))
+            }
         case let .saveScene(requestId, sidecarJSON):
-            let before = session.storageMode
-            let outcome = session.save(sidecarJSON)
-            if outcome.storageMode != before { onStorageModeChange?(outcome.storageMode) }
-            transport.send(.saveResult(requestId: requestId, ok: outcome.ok, storageMode: outcome.storageMode, error: outcome.error))
+            runInOrder { [weak self] session in
+                let outcome = await session.save(sidecarJSON)
+                guard let self else { return }
+                self.applyStorageMode(outcome.storageMode)
+                self.transport.send(.saveResult(requestId: requestId, ok: outcome.ok, storageMode: outcome.storageMode, error: outcome.error))
+            }
         case let .dirtyChanged(dirty):
             webHasDirtyPages = dirty
         case let .flushComplete(requestId, saved):
-            pendingFlushes.removeValue(forKey: requestId)?.resume(returning: saved)
+            resolveFlush(requestId, saved: saved)
         case let .exportReady(fileName, pdfBase64):
             if let data = Data(base64Encoded: pdfBase64) {
                 onExportReady?(fileName, data)
@@ -65,30 +158,69 @@ public final class DocumentBridgeController {
         }
     }
 
-    /// Asks the web core to save any dirty pages now and waits for its `flushComplete`.
-    /// The shell wraps this in a background task on iOS (D8: flush on backgrounding).
+    private func sendFailed(_ message: NativeToWebMessage, reason: String) {
+        onLog?(.error, "bridge send failed: \(reason)")
+        if case let .flushRequest(requestId, _) = message {
+            resolveFlush(requestId, saved: false)
+        }
+    }
+
+    // MARK: Flushes
+
+    /// Asks the web core to save any dirty pages now and waits for its `flushComplete` — at most
+    /// `flushTimeout`. Returns false when the web is not ready, the send fails, the WebContent process
+    /// dies, or the timeout passes. The shell wraps this in a background task on iOS (D8).
     public func requestFlush(_ reason: FlushReason) async -> Bool {
         guard webIsReady else { return false }
         let requestId = "flush-\(nextFlush)"
         nextFlush += 1
+        let timeout = flushTimeout
         return await withCheckedContinuation { continuation in
             pendingFlushes[requestId] = continuation
-            transport.send(.flushRequest(requestId: requestId, reason: reason))
+            flushTimeouts[requestId] = Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled, let self else { return }
+                if self.pendingFlushes[requestId] != nil {
+                    self.onLog?(.warn, "flush \(requestId) (\(reason.rawValue)) timed out")
+                    self.resolveFlush(requestId, saved: false)
+                }
+            }
+            // Ordered behind queued session work (e.g. the open that answers `ready`), so the web never
+            // sees a flushRequest before its openDocument. The timeout above bounds the whole wait.
+            runInOrder { [weak self] _ in
+                guard let self, self.pendingFlushes[requestId] != nil else { return }
+                self.transport.send(.flushRequest(requestId: requestId, reason: reason))
+            }
         }
+    }
+
+    private func resolveFlush(_ requestId: String, saved: Bool) {
+        flushTimeouts.removeValue(forKey: requestId)?.cancel()
+        pendingFlushes.removeValue(forKey: requestId)?.resume(returning: saved)
     }
 
     /// Resolves every outstanding flush (e.g. the web view went away) so no caller waits forever.
     public func abandonPendingFlushes() {
-        let pending = pendingFlushes
-        pendingFlushes.removeAll()
-        for continuation in pending.values { continuation.resume(returning: false) }
+        for id in Array(pendingFlushes.keys) { resolveFlush(id, saved: false) }
+    }
+
+    public var hasPendingFlushes: Bool { !pendingFlushes.isEmpty }
+
+    /// WebKit killed the content process: the page is gone, so nothing it held can be flushed. Releases
+    /// every waiting flush and marks the web not ready; the next `ready` (after the shell reloads the
+    /// page) re-opens the sidecar from disk.
+    public func webContentDidTerminate() {
+        webIsReady = false
+        webHasDirtyPages = false
+        abandonPendingFlushes()
     }
 
     /// D8 foreground rule.
     @discardableResult
     public func handleForeground() async -> ReconcileAction {
         guard webIsReady else { return .upToDate }
-        let action = session.reconcileOnForeground(hasDirtyPages: webHasDirtyPages)
+        let dirty = webHasDirtyPages
+        let action = await runInOrder { session in await session.reconcileOnForeground(hasDirtyPages: dirty) }.value
         switch action {
         case .upToDate:
             break
@@ -100,13 +232,41 @@ public final class DocumentBridgeController {
         return action
     }
 
-    /// Flushes and snapshots the final state; call before the document view is torn down.
+    /// Flushes (bounded) and snapshots the final state; call before the document view is torn down.
+    /// Always finishes, even when the page is dead, and is safe to call more than once.
     public func close() async {
-        _ = await requestFlush(.close)
-        session.close()
+        if let closeTask { return await closeTask.value }
+        let task = Task { @MainActor [self] in
+            _ = await requestFlush(.close)
+            isClosed = true
+            abandonPendingFlushes()
+            webIsReady = false
+            // Let queued saves finish, but never hold the close (or a macOS quit) hostage to a File
+            // Provider that stalls: past the limit the snapshot is queued behind them instead.
+            if await waitForIO(atMost: flushTimeout) {
+                await session.close()
+            } else {
+                onLog?(.warn, "sidecar I/O still running at close; the history snapshot is queued behind it")
+                runInOrder { session in await session.close() }
+            }
+        }
+        closeTask = task
+        await task.value
     }
 
     public func requestExport() {
         transport.send(.requestExport)
+    }
+}
+
+/// Lets exactly one of several racing tasks resume a continuation.
+@MainActor
+private final class OnceGate {
+    private var opened = false
+
+    func open() -> Bool {
+        guard !opened else { return false }
+        opened = true
+        return true
     }
 }

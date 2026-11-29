@@ -21,6 +21,13 @@ public protocol SidecarStorageProvider: Sendable {
     func sidecarURL(for document: DocumentIdentity) -> URL
     func readSidecar(for document: DocumentIdentity) throws -> Data?
     func writeSidecar(_ data: Data, for document: DocumentIdentity) throws
+    /// A sidecar saved for an earlier version of the same PDF (same location, different bytes), or nil.
+    /// Only stores keyed by content need this; the default returns nil.
+    func readSidecarFromEarlierPDFVersion(for document: DocumentIdentity) throws -> Data?
+}
+
+public extension SidecarStorageProvider {
+    func readSidecarFromEarlierPDFVersion(for document: DocumentIdentity) throws -> Data? { nil }
 }
 
 /// D1 default: `deck.pdf.excalidraw.json` next to the PDF, inside a security-scoped bookmarked root.
@@ -90,6 +97,36 @@ public struct AppContainerSidecarStore: SidecarStorageProvider {
         let didStart = directory.startAccessingSecurityScopedResource()
         defer { if didStart { directory.stopAccessingSecurityScopedResource() } }
         try io.coordinatedWrite(data, to: sidecarURL(for: document), createParentDirectories: true)
+        // The index is secondary: a failure here must not fail the save itself.
+        try? recordPath(of: document)
+    }
+
+    /// Path-keyed secondary index: `Sidecars/ByPath/<sha256 of the PDF path>.sha256` holds the content
+    /// hash the PDF at that path last had. When the PDF's bytes change (a re-exported deck, Dropbox
+    /// replacing the file), the new hash finds no sidecar, and this index finds the previous one.
+    public var pathIndexDirectory: URL { directory.appendingPathComponent("ByPath", isDirectory: true) }
+
+    public func pathIndexURL(for document: DocumentIdentity) -> URL {
+        let pathKey = PathContainment.components(of: document.pdfURL).joined(separator: "/")
+        return pathIndexDirectory.appendingPathComponent(PDFFingerprint.sha256Hex(of: Data(pathKey.utf8)) + ".sha256", isDirectory: false)
+    }
+
+    private func recordPath(of document: DocumentIdentity) throws {
+        let url = pathIndexURL(for: document)
+        let current = Data(document.sha256.utf8)
+        if try io.coordinatedRead(at: url) == current { return }
+        try io.coordinatedWrite(current, to: url, createParentDirectories: true)
+    }
+
+    public func readSidecarFromEarlierPDFVersion(for document: DocumentIdentity) throws -> Data? {
+        let didStart = directory.startAccessingSecurityScopedResource()
+        defer { if didStart { directory.stopAccessingSecurityScopedResource() } }
+        guard let pointer = try io.coordinatedRead(at: pathIndexURL(for: document)) else { return nil }
+        let previous = String(decoding: pointer, as: UTF8.self)
+        // Only a well-formed hex digest may name a file: the pointer never becomes a path component otherwise.
+        guard previous != document.sha256, !previous.isEmpty, previous.allSatisfy(\.isHexDigit) else { return nil }
+        let earlier = DocumentIdentity(pdfURL: document.pdfURL, fileName: document.fileName, sha256: previous)
+        return try io.coordinatedRead(at: sidecarURL(for: earlier))
     }
 }
 

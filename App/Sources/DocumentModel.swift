@@ -1,6 +1,7 @@
 import DevStyleKit
 import Foundation
 import Observation
+import os
 import PDFMarkupCore
 import WebKit
 
@@ -15,11 +16,14 @@ final class DocumentModel {
         case failed(String)
     }
 
+    /// Documents that must flush before a macOS quit completes (see `AppDelegate`).
+    static let openDocuments = CloseRegistry()
+
     let pdfURL: URL
     private(set) var phase: Phase = .loading
     private(set) var storageMode: StorageMode = .sibling
-    var exportedFile: URL?
-    var sidecarToShare: URL?
+    private(set) var exportedFile: URL?
+    private(set) var sidecarToShare: URL?
     var alertMessage: String?
 
     @ObservationIgnored private let environment: AppEnvironment
@@ -27,6 +31,8 @@ final class DocumentModel {
     @ObservationIgnored private let schemeHandler: AppSchemeHandler
     @ObservationIgnored private let transport = WebViewBridgeTransport()
     @ObservationIgnored private let navigationDelegate = LocalOnlyNavigationDelegate()
+    @ObservationIgnored private var reloadBudget = ReloadBudget()
+    @ObservationIgnored private var isClosed = false
     @ObservationIgnored private(set) var controller: DocumentBridgeController?
     @ObservationIgnored private(set) var webView: WKWebView?
     /// The DevStyle profile showing (set by the screen before `load()` and whenever it changes).
@@ -50,19 +56,20 @@ final class DocumentModel {
     }
 
     func load() async {
-        guard controller == nil else { return }
+        guard controller == nil, !isClosed else { return }
         do {
-            // Coordinated read: for an online-only Dropbox file this blocks while the File Provider
-            // downloads it; the UI shows the loading state meanwhile.
-            let data = try await PDFLoader.load(pdfURL, io: environment.io)
-            let document = DocumentIdentity(pdfURL: pdfURL, fileName: pdfURL.lastPathComponent, sha256: PDFFingerprint.sha256Hex(of: data))
+            // Coordinated read + SHA-256, both off the main actor: for an online-only Dropbox file this
+            // blocks while the File Provider downloads it; the UI shows the loading state meanwhile.
+            let loaded = try await PDFLoader.load(pdfURL, io: environment.io)
+            let document = DocumentIdentity(pdfURL: pdfURL, fileName: pdfURL.lastPathComponent, sha256: loaded.sha256)
             let primary: SidecarStorageProvider? = if case let .sibling(root) = plan {
                 SiblingSidecarStore(root: root, io: environment.io)
             } else {
                 nil
             }
+            let initialMode: StorageMode = primary == nil ? .fallback : .sibling
             let session = DocumentSession(document: document, primary: primary, fallback: environment.fallbackStore, ring: environment.ring)
-            storageMode = session.storageMode
+            storageMode = initialMode
 
             let webView = MarkupWebViewFactory.make(
                 schemeHandler: schemeHandler, transport: transport, navigationDelegate: navigationDelegate, profileCSS: profileCSS
@@ -70,20 +77,29 @@ final class DocumentModel {
             let controller = DocumentBridgeController(
                 session: session,
                 transport: transport,
-                pdfURLForWeb: schemeHandler.register(pdf: data),
-                platform: Self.platform
+                pdfURLForWeb: schemeHandler.register(pdf: loaded.data),
+                platform: Self.platform,
+                initialStorageMode: initialMode
             )
             controller.onStorageModeChange = { [weak self] mode in self?.storageMode = mode }
             controller.onExportReady = { [weak self] name, bytes in self?.exportReady(fileName: name, bytes: bytes) }
             controller.onExportFailed = { [weak self] message in self?.alertMessage = "Export failed: \(message)" }
+            controller.onNotice = { [weak self] message in self?.alertMessage = message }
+            controller.onFatalError = { [weak self] message in self?.phase = .failed(message) }
             controller.onLog = { level, message in
-                if level != .info { print("[web \(level.rawValue)] \(message)") }
+                switch level {
+                case .info: AppLog.web.info("\(message, privacy: .public)")
+                case .warn: AppLog.web.warning("\(message, privacy: .public)")
+                case .error: AppLog.web.error("\(message, privacy: .public)")
+                }
             }
-            transport.onDecodeError = { message in print("[bridge] \(message)") }
+            transport.onDecodeError = { message in AppLog.bridge.error("\(message, privacy: .public)") }
+            navigationDelegate.onWebContentTerminated = { [weak self] in self?.webContentTerminated() }
             self.controller = controller
             self.webView = webView
+            Self.openDocuments.register(self) { [weak self] in await self?.close() }
             await MarkupWebViewFactory.load(webView)
-            phase = .ready
+            if phase == .loading { phase = .ready }
         } catch {
             phase = .failed(error.localizedDescription)
         }
@@ -97,6 +113,20 @@ final class DocumentModel {
         #endif
     }
 
+    /// WebKit killed the content process (memory pressure on iPad, or a crash): release every waiting
+    /// flush, then reload the page; its `ready` re-opens the sidecar from disk. Strokes still inside the
+    /// web core's 750 ms debounce died with the process. A page that keeps dying ends in an error.
+    private func webContentTerminated() {
+        AppLog.document.error("web content process terminated")
+        controller?.webContentDidTerminate()
+        guard !isClosed, let webView else { return }
+        guard reloadBudget.shouldReload() else {
+            phase = .failed("The document view stopped responding repeatedly. Close the document and open it again.")
+            return
+        }
+        webView.load(URLRequest(url: AppSchemeHandler.indexURL))
+    }
+
     // MARK: D8 flush points
 
     func didEnterBackground() async {
@@ -107,10 +137,15 @@ final class DocumentModel {
         await controller?.handleForeground()
     }
 
+    /// Bounded: the controller's flush times out if the page never answers, so the scheme handler and
+    /// the ring snapshot are always released / taken. Safe to call more than once.
     func close() async {
+        isClosed = true
+        Self.openDocuments.unregister(self)
         await controller?.close()
-        controller?.abandonPendingFlushes()
         schemeHandler.unregisterAll()
+        if let exportedFile { environment.exportScratch.remove(exportedFile) }
+        if let sidecarToShare { environment.sidecarExportScratch.remove(sidecarToShare) }
     }
 
     // MARK: D9 export / D1 sidecar export
@@ -120,10 +155,9 @@ final class DocumentModel {
     }
 
     private func exportReady(fileName: String, bytes: Data) {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Exports", isDirectory: true)
-        let url = folder.appendingPathComponent(fileName)
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // The name comes from the web core: reduced to one safe path component inside tmp/Exports.
+            let url = try environment.exportScratch.freshFile(named: ExportFileName.sanitized(fileName))
             try bytes.write(to: url, options: .atomic)
             exportedFile = url
         } catch {
@@ -131,22 +165,35 @@ final class DocumentModel {
         }
     }
 
-    /// Fallback mode "Export" action: share a copy of the app-container sidecar JSON.
+    /// The share sheet / save panel is done with the export: remove the scratch copy.
+    func finishedSharingExport() {
+        if let exportedFile { environment.exportScratch.remove(exportedFile) }
+        exportedFile = nil
+    }
+
+    func finishedSharingSidecar() {
+        if let sidecarToShare { environment.sidecarExportScratch.remove(sidecarToShare) }
+        sidecarToShare = nil
+    }
+
+    /// Fallback mode "Export" action: share a copy of the app-container sidecar JSON. The coordinated
+    /// read and write run on the session's queue, not the main thread.
     func shareSidecar() {
-        guard let source = controller?.session.activeSidecarURL else { return }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SidecarExport", isDirectory: true)
-        let target = folder.appendingPathComponent(pdfURL.lastPathComponent + SiblingSidecarStore.suffix)
-        let didStart = source.startAccessingSecurityScopedResource()
-        defer { if didStart { source.stopAccessingSecurityScopedResource() } }
-        do {
-            guard let data = try environment.io.coordinatedRead(at: source) else {
-                alertMessage = "There is no markup to export yet."
-                return
+        guard let session = controller?.session else { return }
+        let scratch = environment.sidecarExportScratch
+        let io = environment.io
+        let name = pdfURL.lastPathComponent + SiblingSidecarStore.suffix
+        Task {
+            do {
+                let target = try scratch.freshFile(named: name)
+                if try await session.copyActiveSidecar(to: target, io: io) {
+                    sidecarToShare = target
+                } else {
+                    alertMessage = "There is no markup to export yet."
+                }
+            } catch {
+                alertMessage = "Could not export the sidecar: \(error.localizedDescription)"
             }
-            try environment.io.coordinatedWrite(data, to: target, createParentDirectories: true)
-            sidecarToShare = target
-        } catch {
-            alertMessage = "Could not export the sidecar: \(error.localizedDescription)"
         }
     }
 }

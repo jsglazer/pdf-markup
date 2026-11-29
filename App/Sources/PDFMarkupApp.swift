@@ -1,10 +1,17 @@
 import DevStyleKit
 import PDFMarkupCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 @main
 struct PDFMarkupApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
     @State private var library: LibraryModel?
+    @State private var environment: AppEnvironment?
     @State private var startupError: String?
     /// A PDF handed over by Finder / Files ("Open With") before the library finished loading.
     @State private var pendingOpen: URL?
@@ -12,8 +19,8 @@ struct PDFMarkupApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if let library {
-                    RootView(library: library)
+                if let library, let environment {
+                    RootView(library: library, environment: environment)
                 } else if let startupError {
                     Text("PDF Markup could not start: \(startupError)").padding()
                 } else {
@@ -23,8 +30,11 @@ struct PDFMarkupApp: App {
             .task {
                 guard library == nil else { return }
                 do {
-                    let model = LibraryModel(environment: try AppEnvironment.live())
+                    let env = try AppEnvironment.live()
+                    let model = LibraryModel(roots: env.roots, recents: env.recents)
+                    environment = env
                     library = model
+                    Task { await env.housekeeping() }
                     if let url = pendingOpen {
                         pendingOpen = nil
                         model.open(url)
@@ -74,6 +84,7 @@ struct PDFMarkupApp: App {
 
 struct RootView: View {
     @Bindable var library: LibraryModel
+    let environment: AppEnvironment
 
     var body: some View {
         NavigationStack {
@@ -81,10 +92,27 @@ struct RootView: View {
                 .navigationDestination(item: $library.openDocument) { request in
                     // A new identity per opened document: SwiftUI otherwise reuses the screen, its
                     // .task never re-runs, and the previous PDF stays loaded under the new title.
-                    DocumentScreen(library: library, request: request)
+                    DocumentScreen(library: library, environment: environment, request: request)
                         .id(request.id)
                 }
         }
         .modifier(LibraryPresentations(library: library))
     }
 }
+
+#if os(macOS)
+/// Cmd-Q with a document open: hold the quit until every open document has flushed and snapshotted
+/// (each close is bounded by the bridge controller's flush timeout, so the quit always completes).
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let registry = DocumentModel.openDocuments
+        guard !registry.isEmpty else { return .terminateNow }
+        Task { @MainActor in
+            await registry.closeAll()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+#endif

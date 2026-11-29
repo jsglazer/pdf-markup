@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PDFMarkupCore
 
 /// Production wiring of the injectable core services. Nothing here hardcodes a user or Dropbox path:
@@ -31,15 +32,30 @@ struct AppEnvironment: Sendable {
     }
 }
 
-/// Reads the PDF with a coordinated read (this is what makes the Dropbox File Provider download an
-/// online-only file) under the PDF's security scope. Runs off the main actor.
-enum PDFLoader {
-    static func load(_ url: URL, io: FileCoordinating) async throws -> Data {
-        try await Task.detached(priority: .userInitiated) {
-            let didStart = url.startAccessingSecurityScopedResource()
-            defer { if didStart { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try io.coordinatedRead(at: url) else { throw CocoaError(.fileReadNoSuchFile) }
-            return data
+extension AppEnvironment {
+    /// `tmp/Exports`: flattened PDFs handed to the share sheet / save panel (D9).
+    var exportScratch: ScratchFolder {
+        ScratchFolder(parent: FileManager.default.temporaryDirectory, name: "Exports")
+    }
+
+    /// `tmp/SidecarExport`: fallback-mode sidecar copies handed to the share sheet (D1).
+    var sidecarExportScratch: ScratchFolder {
+        ScratchFolder(parent: FileManager.default.temporaryDirectory, name: "SidecarExport")
+    }
+
+    /// Launch-time cleanup, run off the main actor: no share is in progress at launch, so leftover
+    /// export copies go, and version-ring folders of documents unused for 90 days are pruned.
+    func housekeeping() async {
+        let env = self
+        await Task.detached(priority: .utility) {
+            env.exportScratch.clear()
+            env.sidecarExportScratch.clear()
+            do {
+                let removed = try env.ring.pruneDocuments(unusedFor: SidecarVersionRing.defaultRetention)
+                if !removed.isEmpty { AppLog.storage.info("pruned \(removed.count) unused sidecar history folder(s)") }
+            } catch {
+                AppLog.storage.error("sidecar history pruning failed: \(error.localizedDescription, privacy: .public)")
+            }
         }.value
     }
 }

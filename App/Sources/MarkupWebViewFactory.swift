@@ -10,7 +10,8 @@ import UIKit
 /// - the pdfmarkup:// scheme handler (bundle + PDF bytes),
 /// - a content rule list that blocks every http(s) load (offline guarantee on top of the CSP),
 /// - a navigation policy that only allows pdfmarkup:// navigations,
-/// - native zoom disabled (D3) and Scribble disabled on the drawing surface (D4).
+/// - native zoom disabled (D3) and Scribble disabled on the drawing surface (D4),
+/// - the bridge capability token injected at document start, before any page script runs.
 @MainActor
 enum MarkupWebViewFactory {
     static let blockNetworkRules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
@@ -24,6 +25,11 @@ enum MarkupWebViewFactory {
         }
         config.setURLSchemeHandler(schemeHandler, forURLScheme: AppSchemeHandler.scheme)
         config.userContentController.add(WeakScriptMessageHandler(transport), name: BridgeProtocol.handlerName)
+        config.userContentController.addUserScript(WKUserScript(
+            source: BridgeCapability.injectionScript(token: transport.token),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         config.websiteDataStore = .nonPersistent()
         #if os(iOS)
         config.allowsInlineMediaPlayback = false
@@ -62,12 +68,19 @@ enum MarkupWebViewFactory {
     }
 }
 
-/// Only pdfmarkup:// (and about:blank) may load in the web view.
+/// Only pdfmarkup:// (and about:blank) may load in the web view. Also reports a WebContent process
+/// crash (memory pressure on iPad with large PDFs, or a crash) so the document can recover.
 @MainActor
 final class LocalOnlyNavigationDelegate: NSObject, WKNavigationDelegate {
+    var onWebContentTerminated: (() -> Void)?
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         let scheme = navigationAction.request.url?.scheme
         return scheme == AppSchemeHandler.scheme || navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        onWebContentTerminated?()
     }
 }
 

@@ -29,13 +29,17 @@ public struct CoordinatedFileIO: FileCoordinating {
             }
         }
         if let coordinationError {
-            if coordinationError.domain == NSCocoaErrorDomain,
-               coordinationError.code == CocoaError.fileReadNoSuchFile.rawValue || coordinationError.code == CocoaError.fileNoSuchFile.rawValue {
-                return nil
-            }
+            if Self.isNoSuchFile(coordinationError) { return nil }
             throw coordinationError
         }
         return try result.get()
+    }
+
+    /// True only for Cocoa "no such file" errors. The domain is checked too, so an error from another
+    /// domain that happens to use code 4 or 260 is not mistaken for a missing file.
+    public static func isNoSuchFile(_ error: NSError) -> Bool {
+        error.domain == NSCocoaErrorDomain
+            && (error.code == CocoaError.fileReadNoSuchFile.rawValue || error.code == CocoaError.fileNoSuchFile.rawValue)
     }
 
     public func coordinatedWrite(_ data: Data, to url: URL, createParentDirectories: Bool) throws {
@@ -84,7 +88,7 @@ public struct CoordinatedFileIO: FileCoordinating {
             }
         }
         if let coordinationError {
-            if coordinationError.code == CocoaError.fileReadNoSuchFile.rawValue || coordinationError.code == CocoaError.fileNoSuchFile.rawValue { return [] }
+            if Self.isNoSuchFile(coordinationError) { return [] }
             throw coordinationError
         }
         return try result.get()

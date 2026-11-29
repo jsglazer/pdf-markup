@@ -35,6 +35,7 @@ public struct SidecarVersionRing: Sendable {
         defer { if didStart { directory.stopAccessingSecurityScopedResource() } }
         let existing = try entries(for: sha256)
         if let newest = existing.last, try io.coordinatedRead(at: newest) == data {
+            markUsed(sha256)
             return false
         }
         let next = (existing.last.flatMap(Self.sequence(of:)) ?? 0) + 1
@@ -44,8 +45,36 @@ public struct SidecarVersionRing: Sendable {
         for stale in all.dropLast(capacity) {
             try io.coordinatedDelete(at: stale)
         }
+        markUsed(sha256)
         return true
     }
+
+    /// Bumps the folder's modification date so a document that is opened but not edited still counts as
+    /// in use for `pruneDocuments`.
+    private func markUsed(_ sha256: String) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: folder(for: sha256).path)
+    }
+
+    /// Removes the history folders of documents not used for `maxAge` (by folder modification date), so
+    /// `SidecarHistory/` does not grow forever with every distinct PDF version ever opened. Folders named
+    /// in `keeping` (documents open right now) are never removed. Returns the removed folder names.
+    @discardableResult
+    public func pruneDocuments(unusedFor maxAge: TimeInterval, now: Date = Date(), keeping: Set<String> = []) throws -> [String] {
+        let didStart = directory.startAccessingSecurityScopedResource() // container URL: no-op, kept balanced
+        defer { if didStart { directory.stopAccessingSecurityScopedResource() } }
+        var removed: [String] = []
+        for folder in try io.coordinatedList(directory: directory) {
+            let values = try? folder.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
+            guard values?.isDirectory == true, !keeping.contains(folder.lastPathComponent) else { continue }
+            guard let modified = values?.contentModificationDate, now.timeIntervalSince(modified) > maxAge else { continue }
+            try io.coordinatedDelete(at: folder)
+            removed.append(folder.lastPathComponent)
+        }
+        return removed.sorted()
+    }
+
+    /// Default retention for `pruneDocuments`: 90 days without opening the document.
+    public static let defaultRetention: TimeInterval = 90 * 24 * 60 * 60
 
     public func versions(for sha256: String) throws -> [Data] {
         try entries(for: sha256).compactMap { try io.coordinatedRead(at: $0) }

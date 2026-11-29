@@ -59,4 +59,73 @@ struct ReviewerCriteriaTests {
         let io = try String(contentsOf: Self.repoRoot.appendingPathComponent("Sources/PDFMarkupCore/FileCoordination.swift"), encoding: .utf8)
         #expect(io.components(separatedBy: "NSFileCoordinator(filePresenter: nil).coordinate(").count - 1 == 4)
     }
+
+    // MARK: Audit 20261111 — App-target fixes that only a source scan can pin (no App test target).
+
+    static func appSource(_ name: String) throws -> String {
+        try String(contentsOf: repoRoot.appendingPathComponent("App/Sources/\(name)"), encoding: .utf8)
+    }
+
+    @Test func diagnosticsUseUnifiedLoggingNotPrint() {
+        for (url, text) in Self.swiftSources() where !url.path.contains("/Tests/") {
+            #expect(!text.contains("print("), "\(url.lastPathComponent) uses print instead of os.Logger")
+        }
+    }
+
+    @Test func webContentTerminationIsHandled() throws {
+        let factory = try Self.appSource("MarkupWebViewFactory.swift")
+        #expect(factory.contains("func webViewWebContentProcessDidTerminate(_ webView: WKWebView)"))
+        let model = try Self.appSource("DocumentModel.swift")
+        #expect(model.contains("onWebContentTerminated"))
+        #expect(model.contains("webContentDidTerminate()"))
+    }
+
+    @Test func aFailedJavaScriptSendReleasesWaiters() throws {
+        let transport = try Self.appSource("WebViewBridgeTransport.swift")
+        #expect(transport.contains("case let .failure(error) = result"))
+        #expect(transport.components(separatedBy: "onSendFailed?(").count - 1 >= 3) // no web view, encode, JS failure
+        #expect(transport.contains("BridgeCapability.open(body, expectedToken: token)"))
+    }
+
+    @Test func theCapabilityTokenIsInjectedAtDocumentStart() throws {
+        let factory = try Self.appSource("MarkupWebViewFactory.swift")
+        #expect(factory.contains("BridgeCapability.injectionScript(token: transport.token)"))
+        #expect(factory.contains("injectionTime: .atDocumentStart"))
+        let boot = try String(contentsOf: Self.repoRoot.appendingPathComponent("web/src/boot.ts"), encoding: .utf8)
+        let capture = try #require(boot.range(of: "captureBridgeCapabilities(window"))
+        let mainImport = try #require(boot.range(of: "import(\"./main\")"))
+        #expect(capture.lowerBound < mainImport.lowerBound)
+    }
+
+    @Test func pdfHashingAndSidecarSharingStayOffTheMainActor() throws {
+        let model = try Self.appSource("DocumentModel.swift")
+        #expect(!model.contains("PDFFingerprint"), "hash inside PDFLoader's detached task")
+        #expect(!model.contains("coordinatedRead"), "sidecar share must go through the session queue")
+        #expect(model.contains("session.copyActiveSidecar"))
+    }
+
+    @Test func exportNamesAreSanitizedAndScratchFilesCleaned() throws {
+        let model = try Self.appSource("DocumentModel.swift")
+        #expect(model.contains("ExportFileName.sanitized(fileName)"))
+        #expect(!model.contains("appendingPathComponent(fileName)"))
+        #expect(model.contains("exportScratch.remove("))
+        let env = try Self.appSource("AppEnvironment.swift")
+        #expect(env.contains("pruneDocuments(unusedFor:"))
+    }
+
+    @Test func schemeHandlerUsesTheTestedRouteResolver() throws {
+        let handler = try Self.appSource("AppSchemeHandler.swift")
+        #expect(handler.contains("WebBundleRoute.resolve(urlPath: url.path, webRoot: webRoot)"))
+    }
+
+    @Test func macOSQuitAwaitsTheCloseFlush() throws {
+        let app = try Self.appSource("PDFMarkupApp.swift")
+        #expect(app.contains("@NSApplicationDelegateAdaptor(AppDelegate.self)"))
+        #expect(app.contains("applicationShouldTerminate"))
+        #expect(app.contains(".terminateLater"))
+        #expect(app.contains("reply(toApplicationShouldTerminate: true)"))
+        let model = try Self.appSource("DocumentModel.swift")
+        #expect(model.contains("openDocuments.register(self)"))
+        #expect(model.contains("openDocuments.unregister(self)"))
+    }
 }

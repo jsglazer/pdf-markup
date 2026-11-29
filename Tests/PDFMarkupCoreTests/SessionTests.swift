@@ -23,66 +23,66 @@ struct SessionTests {
                    fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: io), root: root, pdf: pdf)
     }
 
-    @Test func savesNextToThePDFInSiblingMode() throws {
+    @Test func savesNextToThePDFInSiblingMode() async throws {
         let env = try makeEnv()
         let session = DocumentSession(document: identity(env.pdf), primary: SiblingSidecarStore(root: env.root, io: CoordinatedFileIO()), fallback: env.fallback, ring: env.ring)
-        #expect(session.open() == OpenedSidecar(sidecarJSON: nil, storageMode: .sibling))
-        #expect(session.save("{\"schemaVersion\":1}") == SaveOutcome(ok: true, storageMode: .sibling, error: nil))
+        #expect(await session.open() == OpenedSidecar(sidecarJSON: nil, storageMode: .sibling))
+        #expect(await session.save("{\"schemaVersion\":1}") == SaveOutcome(ok: true, storageMode: .sibling, error: nil))
         let onDisk = try Data(contentsOf: SiblingSidecarStore.sidecarURL(forPDF: env.pdf))
         #expect(String(decoding: onDisk, as: UTF8.self) == "{\"schemaVersion\":1}")
     }
 
-    @Test func switchesToTheFallbackStoreWhenTheSiblingWriteFails() throws {
+    @Test func switchesToTheFallbackStoreWhenTheSiblingWriteFails() async throws {
         let env = try makeEnv()
         // Make the PDF's folder read-only so the sibling write genuinely fails.
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: env.root.path)
         let session = DocumentSession(document: identity(env.pdf, sha: "feed"), primary: SiblingSidecarStore(root: env.root, io: CoordinatedFileIO()), fallback: env.fallback, ring: env.ring)
-        _ = session.open()
-        let outcome = session.save("{}")
+        _ = await session.open()
+        let outcome = await session.save("{}")
         #expect(outcome == SaveOutcome(ok: true, storageMode: .fallback, error: nil))
-        #expect(session.storageMode == .fallback)
+        #expect(await session.storageMode == .fallback)
         #expect(FileManager.default.fileExists(atPath: env.dirs.sidecars.appendingPathComponent("feed.excalidraw.json").path))
-        #expect(session.activeSidecarURL.lastPathComponent == "feed.excalidraw.json")
+        #expect(await session.activeSidecarURL.lastPathComponent == "feed.excalidraw.json")
     }
 
-    @Test func fallsBackWhenTheSiblingStoreThrowsOnRead() throws {
+    @Test func fallsBackWhenTheSiblingStoreThrowsOnRead() async throws {
         let env = try makeEnv()
         let session = DocumentSession(document: identity(env.pdf), primary: FailingStore(), fallback: env.fallback, ring: env.ring)
-        #expect(session.open().storageMode == .fallback)
+        #expect(await session.open().storageMode == .fallback)
     }
 
-    @Test func startsInFallbackModeWithoutAPrimaryStoreAndReadsAnEarlierFallbackCopy() throws {
+    @Test func startsInFallbackModeWithoutAPrimaryStoreAndReadsAnEarlierFallbackCopy() async throws {
         let env = try makeEnv()
         let doc = identity(env.pdf, sha: "cafe")
         try env.fallback.writeSidecar(Data("old".utf8), for: doc)
         let session = DocumentSession(document: doc, primary: nil, fallback: env.fallback, ring: env.ring)
-        #expect(session.open() == OpenedSidecar(sidecarJSON: "old", storageMode: .fallback))
+        #expect(await session.open() == OpenedSidecar(sidecarJSON: "old", storageMode: .fallback))
     }
 
-    @Test func preservesTheLoadedSidecarInTheRingEvenWhenItIsMalformed() throws {
+    @Test func preservesTheLoadedSidecarInTheRingEvenWhenItIsMalformed() async throws {
         let env = try makeEnv()
         try Data("{not json".utf8).write(to: SiblingSidecarStore.sidecarURL(forPDF: env.pdf))
         let session = DocumentSession(document: identity(env.pdf, sha: "bad"), primary: SiblingSidecarStore(root: env.root, io: CoordinatedFileIO()), fallback: env.fallback, ring: env.ring)
-        #expect(session.open().sidecarJSON == "{not json")
-        _ = session.save("{\"schemaVersion\":1}")
+        #expect(await session.open().sidecarJSON == "{not json")
+        _ = await session.save("{\"schemaVersion\":1}")
         #expect(try env.ring.versions(for: "bad").map { String(decoding: $0, as: UTF8.self) } == ["{not json"])
     }
 
-    @Test func foregroundReconcileFollowsD8() throws {
+    @Test func foregroundReconcileFollowsD8() async throws {
         let env = try makeEnv()
         let doc = identity(env.pdf, sha: "ring")
         let session = DocumentSession(document: doc, primary: SiblingSidecarStore(root: env.root, io: CoordinatedFileIO()), fallback: env.fallback, ring: env.ring)
-        _ = session.open()
-        _ = session.save("mine")
-        #expect(session.reconcileOnForeground(hasDirtyPages: false) == .upToDate)
+        _ = await session.open()
+        _ = await session.save("mine")
+        #expect(await session.reconcileOnForeground(hasDirtyPages: false) == .upToDate)
 
         let sidecar = SiblingSidecarStore.sidecarURL(forPDF: env.pdf)
         try Data("theirs-1".utf8).write(to: sidecar)
-        #expect(session.reconcileOnForeground(hasDirtyPages: false) == .reload(sidecarJSON: "theirs-1"))
-        #expect(session.reconcileOnForeground(hasDirtyPages: false) == .upToDate) // now known
+        #expect(await session.reconcileOnForeground(hasDirtyPages: false) == .reload(sidecarJSON: "theirs-1"))
+        #expect(await session.reconcileOnForeground(hasDirtyPages: false) == .upToDate) // now known
 
         try Data("theirs-2".utf8).write(to: sidecar)
-        #expect(session.reconcileOnForeground(hasDirtyPages: true) == .overwriteAfterBackup)
+        #expect(await session.reconcileOnForeground(hasDirtyPages: true) == .overwriteAfterBackup)
         #expect(try env.ring.versions(for: "ring").map { String(decoding: $0, as: UTF8.self) }.last == "theirs-2")
     }
 

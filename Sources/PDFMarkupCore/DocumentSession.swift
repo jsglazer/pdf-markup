@@ -23,6 +23,15 @@ public enum ForegroundReconciler {
 public struct OpenedSidecar: Equatable, Sendable {
     public let sidecarJSON: String?
     public let storageMode: StorageMode
+    /// True when no sidecar matched this PDF's bytes and the one shown was saved for an earlier version
+    /// of the PDF at the same location (fallback store, path-keyed index).
+    public let recoveredFromEarlierPDFVersion: Bool
+
+    public init(sidecarJSON: String?, storageMode: StorageMode, recoveredFromEarlierPDFVersion: Bool = false) {
+        self.sidecarJSON = sidecarJSON
+        self.storageMode = storageMode
+        self.recoveredFromEarlierPDFVersion = recoveredFromEarlierPDFVersion
+    }
 }
 
 public struct SaveOutcome: Equatable, Sendable {
@@ -33,8 +42,14 @@ public struct SaveOutcome: Equatable, Sendable {
 
 /// One open document's sidecar lifecycle: open, coordinated saves with automatic D1 fallback,
 /// the D8 version ring and foreground reconciliation. No WKWebView, no UI — fully testable.
-public final class DocumentSession {
-    public let document: DocumentIdentity
+///
+/// An actor on its own serial dispatch queue: every `NSFileCoordinator` call it makes (which can block
+/// while a File Provider downloads, uploads or holds a presenter lock) runs there, never on the main
+/// thread, and never on a Swift-concurrency cooperative thread either.
+public actor DocumentSession {
+    public nonisolated let document: DocumentIdentity
+    private let queue = DispatchSerialQueue(label: "com.jsglazer.pdf-markup.session", qos: .userInitiated)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private let primary: SidecarStorageProvider?
     private let fallback: SidecarStorageProvider
     private let ring: SidecarVersionRing
@@ -75,8 +90,15 @@ public final class DocumentSession {
             data = try? fallback.readSidecar(for: document)
             if storageMode == .fallback { lastKnown = data }
         }
+        var recovered = false
+        if data == nil, let earlier = try? fallback.readSidecarFromEarlierPDFVersion(for: document) {
+            // The PDF's bytes changed. Show the earlier markup instead of an empty document; lastKnown
+            // stays nil, so the first save writes it under the new hash.
+            data = earlier
+            recovered = true
+        }
         if let data { _ = try? ring.push(data, for: document.sha256) }
-        return OpenedSidecar(sidecarJSON: data.map { String(decoding: $0, as: UTF8.self) }, storageMode: storageMode)
+        return OpenedSidecar(sidecarJSON: data.map { String(decoding: $0, as: UTF8.self) }, storageMode: storageMode, recoveredFromEarlierPDFVersion: recovered)
     }
 
     /// Coordinated atomic write. If the sibling write fails, switches to the fallback store for the
@@ -124,5 +146,13 @@ public final class DocumentSession {
     /// The file a "Export sidecar" share action should hand to the share sheet (fallback mode).
     public var activeSidecarURL: URL {
         active.sidecarURL(for: document)
+    }
+
+    /// Fallback-mode "Export": copies the active sidecar to `target` (a share-sheet scratch file) on the
+    /// session queue. Returns false when there is no markup yet.
+    public func copyActiveSidecar(to target: URL, io: FileCoordinating) throws -> Bool {
+        guard let data = try active.readSidecar(for: document) else { return false }
+        try io.coordinatedWrite(data, to: target, createParentDirectories: true)
+        return true
     }
 }

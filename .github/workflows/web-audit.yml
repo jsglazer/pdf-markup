@@ -1,0 +1,34 @@
+name: Web dependency audit
+
+# Re-runs `npm audit --omit=dev` on every change to the web dependencies (audit 20261111). The shipped
+# bundle carries known high-severity advisories that are all transitive through @excalidraw/excalidraw
+# 0.18.1 (mermaid-to-excalidraw → mermaid/langium/chevrotain → lodash-es, nanoid, katex) and that no
+# upstream release fixes yet; see SECURITY.md. The job prints the full report every time and fails only
+# on a critical advisory, so a new critical issue cannot slip in unnoticed.
+
+on:
+  push:
+    branches: [main]
+    paths: ['web/package.json', 'web/package-lock.json', '.github/workflows/web-audit.yml']
+  pull_request:
+    branches: [main]
+    paths: ['web/package.json', 'web/package-lock.json', '.github/workflows/web-audit.yml']
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Report (all severities)
+        run: npm audit --omit=dev || true
+      - name: Gate (critical only)
+        run: npm audit --omit=dev --audit-level=critical

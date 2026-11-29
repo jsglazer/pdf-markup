@@ -27,28 +27,34 @@ struct BridgeControllerTests {
         controller = DocumentBridgeController(session: session, transport: transport, pdfURLForWeb: "pdfmarkup://app/__document__/t.pdf", platform: .ios)
     }
 
-    /// Yields (bounded, no clock) until the controller has sent its flushRequest.
+    /// Polls (bounded, 5 s) until the controller has sent its flushRequest. Session I/O now runs on the
+    /// session's own queue, so yielding the main actor alone is not enough to let it finish.
     func waitForFlushRequest() async {
-        for _ in 0..<1000 {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
             if case .flushRequest = transport.sent.last { return }
-            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(2))
         }
+        Issue.record("no flushRequest was sent")
     }
 
-    @Test func readyOpensTheDocumentWithASchemeURLNotBytes() throws {
+    @Test func readyOpensTheDocumentWithASchemeURLNotBytes() async throws {
         try transport.receiveFromWeb(json: #"{"type":"ready","protocolVersion":1}"#)
+        await controller.drainIO()
         #expect(transport.sent == [.openDocument(pdfURL: "pdfmarkup://app/__document__/t.pdf", fileName: "deck.pdf", sha256: "s1", sidecarJSON: nil, platform: .ios, storageMode: .sibling)])
     }
 
-    @Test func saveSceneIsWrittenAndAcknowledged() throws {
+    @Test func saveSceneIsWrittenAndAcknowledged() async throws {
         transport.receiveFromWeb(.ready(protocolVersion: 1))
         try transport.receiveFromWeb(json: #"{"type":"saveScene","requestId":"save-1","sidecarJSON":"{\"schemaVersion\":1}"}"#)
+        await controller.drainIO()
         #expect(transport.sent.last == .saveResult(requestId: "save-1", ok: true, storageMode: .sibling, error: nil))
         #expect(try String(contentsOf: SiblingSidecarStore.sidecarURL(forPDF: pdf), encoding: .utf8) == #"{"schemaVersion":1}"#)
     }
 
     @Test func backgroundFlushWaitsForTheWebCore() async throws {
         transport.receiveFromWeb(.ready(protocolVersion: 1))
+        await controller.drainIO()
         async let saved = controller.requestFlush(.background)
         await waitForFlushRequest()
         guard case let .flushRequest(requestId, reason) = transport.sent.last else {
@@ -59,6 +65,7 @@ struct BridgeControllerTests {
         }
         #expect(reason == .background)
         transport.receiveFromWeb(.saveScene(requestId: "save-9", sidecarJSON: "flushed"))
+        await controller.drainIO()
         transport.receiveFromWeb(.flushComplete(requestId: requestId, saved: true))
         #expect(await saved == true)
         #expect(try String(contentsOf: SiblingSidecarStore.sidecarURL(forPDF: pdf), encoding: .utf8) == "flushed")
@@ -71,6 +78,7 @@ struct BridgeControllerTests {
     @Test func foregroundReloadsWhenCleanAndOverwritesAfterBackupWhenDirty() async throws {
         transport.receiveFromWeb(.ready(protocolVersion: 1))
         transport.receiveFromWeb(.saveScene(requestId: "save-1", sidecarJSON: "mine"))
+        await controller.drainIO()
         let sidecar = SiblingSidecarStore.sidecarURL(forPDF: pdf)
 
         try Data("theirs".utf8).write(to: sidecar)
