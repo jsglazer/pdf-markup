@@ -9,7 +9,8 @@
  * pdfmarkup:// URL that the native WKURLSchemeHandler serves.
  */
 
-export const BRIDGE_PROTOCOL_VERSION = 2;
+/** v2 (Update002): savePdf / pdfSaveResult. v3 (Update003): markupAccess, enterMarkup, requestMarkupGrant, modeChanged. */
+export const BRIDGE_PROTOCOL_VERSION = 3;
 
 export type StorageMode = "sibling" | "fallback";
 export type Platform = "ios" | "macos" | "browser";
@@ -61,8 +62,26 @@ export interface PdfSaveResultMessage {
   error: string | null;
 }
 
+/**
+ * Sent right after openDocument (Update003). `needsGrant`: the PDF is outside every granted folder, so
+ * entering Markup first asks the shell (requestMarkupGrant) whether to grant its folder. `startInMarkup`:
+ * the user just granted the folder from that prompt, so the reopened document goes straight into Markup.
+ */
+export interface MarkupAccessMessage {
+  type: "markupAccess";
+  needsGrant: boolean;
+  startInMarkup: boolean;
+}
+
+/** The user answered "Not Now" to the folder prompt: enter Markup with the on-device sidecar. */
+export interface EnterMarkupMessage {
+  type: "enterMarkup";
+}
+
 export type NativeToWebMessage =
   | OpenDocumentMessage
+  | MarkupAccessMessage
+  | EnterMarkupMessage
   | SaveResultMessage
   | FlushRequestMessage
   | ReloadSceneMessage
@@ -113,6 +132,19 @@ export interface SavePdfMessage {
   pdfBase64: string;
 }
 
+/** Markup was chosen for a PDF whose folder is not granted: the shell asks the user (Update003). */
+export interface RequestMarkupGrantMessage {
+  type: "requestMarkupGrant";
+}
+
+export type ModeName = "reading" | "markup" | "annotate";
+
+/** The web core changed mode (the shell shows the sidecar badge only in Markup). */
+export interface ModeChangedMessage {
+  type: "modeChanged";
+  mode: ModeName;
+}
+
 export interface LogMessage {
   type: "log";
   level: LogLevel;
@@ -127,6 +159,8 @@ export type WebToNativeMessage =
   | ExportReadyMessage
   | ExportFailedMessage
   | SavePdfMessage
+  | RequestMarkupGrantMessage
+  | ModeChangedMessage
   | LogMessage;
 
 // ---- Validation ---------------------------------------------------------------------------------
@@ -138,6 +172,7 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 const isStrOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
 const isStorageMode = (v: unknown): v is StorageMode => v === "sibling" || v === "fallback";
 const isPlatform = (v: unknown): v is Platform => v === "ios" || v === "macos" || v === "browser";
+const isMode = (v: unknown): v is ModeName => v === "reading" || v === "markup" || v === "annotate";
 const isFlushReason = (v: unknown): v is FlushReason =>
   v === "background" || v === "close" || v === "conflict";
 
@@ -186,6 +221,13 @@ export function decodeNativeMessage(raw: unknown): NativeToWebMessage {
       break;
     case "requestExport":
       return { type: "requestExport" };
+    case "markupAccess":
+      if (typeof m.needsGrant === "boolean" && typeof m.startInMarkup === "boolean") {
+        return { type: "markupAccess", needsGrant: m.needsGrant, startInMarkup: m.startInMarkup };
+      }
+      break;
+    case "enterMarkup":
+      return { type: "enterMarkup" };
     case "pdfSaveResult":
       if (isStr(m.requestId) && typeof m.ok === "boolean" && isStrOrNull(m.error)) {
         return { type: "pdfSaveResult", requestId: m.requestId, ok: m.ok, error: m.error };
@@ -229,6 +271,11 @@ export function decodeWebMessage(raw: unknown): WebToNativeMessage {
       break;
     case "savePdf":
       if (isStr(m.requestId) && isStr(m.pdfBase64)) return { type: "savePdf", requestId: m.requestId, pdfBase64: m.pdfBase64 };
+      break;
+    case "requestMarkupGrant":
+      return { type: "requestMarkupGrant" };
+    case "modeChanged":
+      if (isMode(m.mode)) return { type: "modeChanged", mode: m.mode };
       break;
     case "log":
       if ((m.level === "info" || m.level === "warn" || m.level === "error") && isStr(m.message)) {

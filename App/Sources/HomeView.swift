@@ -63,7 +63,7 @@ struct HomeView: View {
     }
 }
 
-/// File picker and prompts live at the navigation root so they work while a document is on screen
+/// File picker and prompts live at the navigation root (the Markup folder prompt is DocumentScreen's) so they work while a document is on screen
 /// (attached to HomeView they could not present over a pushed document). One importer only: SwiftUI
 /// honours just the last `.fileImporter` on a view.
 struct LibraryPresentations: ViewModifier {
@@ -73,16 +73,6 @@ struct LibraryPresentations: ViewModifier {
         content
             .fileImporter(isPresented: $library.importing, allowedContentTypes: library.importKind == .pdf ? [.pdf] : [.folder]) { result in
                 library.finishImport(result)
-            }
-            .alert(
-                "Allow saving markup next to this PDF?",
-                isPresented: Binding(get: { library.grantPrompt != nil }, set: { if !$0 { library.grantPrompt = nil } }),
-                presenting: library.grantPrompt
-            ) { prompt in
-                Button("Choose Folder…") { library.requestImport(.folder, reopening: prompt.pdfURL) }
-                Button("Not Now", role: .cancel) { library.declineGrant() }
-            } message: { prompt in
-                Text("“\(prompt.pdfURL.lastPathComponent)” is outside the folders you have granted. Grant “\(prompt.folder.lastPathComponent)” (or a folder above it) so the sidecar syncs with the PDF. If you choose Not Now, markup is kept on this device only.")
             }
             .alert("Error", isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}

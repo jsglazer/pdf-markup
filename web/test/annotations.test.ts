@@ -1,7 +1,7 @@
 import { degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { AnnotationStore } from "../src/annotations/annotationStore";
-import { boundsOfQuads, hitTest, lineStrip, mergeLineRects, quadFromRect, type Annot } from "../src/annotations/model";
+import { boundsOfQuads, freeTextRect, hitTest, lineStrip, mergeLineRects, newFreeTextWidth, quadFromRect, wrapText, type Annot } from "../src/annotations/model";
 import { AnnotatedPdf, AnnotationsUnavailableError, daColor } from "../src/annotations/pdfAnnotations";
 import { createMemoryTransportPair } from "../src/bridge/transport";
 import { DocumentController } from "../src/controller/documentController";
@@ -250,7 +250,7 @@ describe("AnnotationStore", () => {
 });
 
 describe("DocumentController: annotate mode", () => {
-  async function boot(bytes: Uint8Array) {
+  async function boot(bytes: Uint8Array, access?: { needsGrant: boolean; startInMarkup: boolean }) {
     const pair = createMemoryTransportPair();
     const scheduler = new FakeScheduler();
     const controller = new DocumentController({
@@ -277,6 +277,7 @@ describe("DocumentController: annotate mode", () => {
       platform: "macos",
       storageMode: "sibling",
     });
+    if (access) pair.native.deliver({ type: "markupAccess", ...access });
     await tick();
     return { pair, controller, scheduler, written };
   }
@@ -321,6 +322,49 @@ describe("DocumentController: annotate mode", () => {
     expect(controller.annotation(id)!.color).toEqual(red);
   });
 
+  it("asks the shell before the first Markup when the folder is not granted (Update003)", async () => {
+    const { pair, controller } = await boot(await makePdf(), { needsGrant: true, startInMarkup: false });
+    const sent: string[] = [];
+    pair.native.onSend((m) => sent.push(m.type === "modeChanged" ? `mode:${m.mode}` : m.type));
+    expect(controller.getState().mode).toBe("reading");
+    controller.setMode("markup", 2);
+    expect(controller.getState().mode).toBe("reading"); // waits for the user's answer
+    expect(sent).toEqual(["requestMarkupGrant"]);
+    pair.native.deliver({ type: "enterMarkup" }); // "Not Now"
+    await tick();
+    expect(controller.getState()).toMatchObject({ mode: "markup", activePage: 2, markupNeedsGrant: false });
+    expect(sent).toEqual(["requestMarkupGrant", "mode:markup"]);
+    controller.setMode("reading", null);
+    controller.setMode("markup", 1); // no second prompt
+    expect(controller.getState().mode).toBe("markup");
+  });
+
+  it("starts in Markup after the folder was granted from the prompt, and never prompts on open", async () => {
+    const { controller } = await boot(await makePdf(), { needsGrant: false, startInMarkup: true });
+    expect(controller.getState()).toMatchObject({ mode: "markup", activePage: 1 });
+    const plain = await boot(await makePdf());
+    expect(plain.controller.getState().mode).toBe("reading");
+  });
+
+  it("wraps text boxes at their width and edits keep the width (Update003)", async () => {
+    const { controller } = await boot(await makePdf());
+    controller.setMode("annotate", null);
+    controller.beginAnnotText("freetext", 1, { x: 500, y: 100 });
+    const edit = controller.getState().annot.textEdit!;
+    expect(edit.width).toBe(newFreeTextWidth(500, 612)); // narrower near the right edge
+    expect(edit.width).toBeLessThan(110);
+    controller.commitAnnotText("one two three four five six seven eight nine ten");
+    const box = controller.annotationsFor(1).find((a) => a.kind === "freetext")!;
+    expect(box.rect.width).toBe(edit.width);
+    expect(box.rect.height).toBeGreaterThan(3 * (box.fontSize ?? 14));
+    controller.resizeFreeText(box.id, 400);
+    const wide = controller.annotation(box.id)!;
+    expect(wide.rect.width).toBe(400);
+    expect(wide.rect.height).toBeLessThan(box.rect.height);
+    controller.beginAnnotText("freetext", 1, { x: 0, y: 0 }, box.id);
+    expect(controller.getState().annot.textEdit).toMatchObject({ width: 400, at: { x: 500, y: 100 } });
+  });
+
   it("keeps annotate mode off, with the reason, when the PDF cannot take annotations", async () => {
     const pair = createMemoryTransportPair();
     const controller = new DocumentController({
@@ -336,5 +380,33 @@ describe("DocumentController: annotate mode", () => {
     expect(controller.getState().annot).toMatchObject({ available: false, unavailableReason: "This PDF is encrypted" });
     controller.setMode("annotate", 1);
     expect(controller.getState().mode).toBe("reading");
+  });
+});
+
+describe("text box wrapping (Update003)", () => {
+  const mono = (t: string, size: number) => t.length * size * 0.5; // every character half an em
+
+  it("breaks at spaces, keeps typed line breaks and splits words longer than the box", () => {
+    expect(wrapText("aaa bbb ccc", 35, 10, mono)).toEqual(["aaa bbb", "ccc"]);
+    expect(wrapText("aa\n\nbb", 100, 10, mono)).toEqual(["aa", "", "bb"]);
+    expect(wrapText("abcdefghij", 20, 10, mono)).toEqual(["abcd", "efgh", "ij"]);
+    expect(wrapText("fits exactly", 60, 10, mono)).toEqual(["fits exactly"]);
+  });
+
+  it("sizes the box to the wrapped lines", () => {
+    const r = freeTextRect({ x: 5, y: 6 }, "aaa bbb ccc", 10, 39, mono);
+    expect(r).toMatchObject({ x: 5, y: 6, width: 39 });
+    expect(r.height).toBeCloseTo(2 * 10 * 1.2 + 4);
+  });
+
+  it("writes wrapped lines into the PDF appearance", async () => {
+    const bytes = await makePdf();
+    const ap = await AnnotatedPdf.load(bytes);
+    const out = await ap.save([
+      { id: ap.newId(), page: 1, kind: "freetext", color: red, opacity: 1, rect: { x: 10, y: 10, width: 60, height: 40 }, contents: "Hello wide world of text", fontSize: 12 },
+    ]);
+    const back = await AnnotatedPdf.load(out);
+    expect(back.initial[0]!.contents).toBe("Hello wide world of text");
+    expect(back.initial[0]!.rect.width).toBeCloseTo(60, 1);
   });
 });

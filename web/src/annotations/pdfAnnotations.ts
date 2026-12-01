@@ -28,7 +28,7 @@ import {
   FREETEXT_PADDING,
   inkBounds,
   lineStrip,
-  textLines,
+  freeTextLines,
   type Annot,
   type AnnotKind,
   type Quad,
@@ -346,7 +346,7 @@ export class AnnotatedPdf {
         const x0 = a.rect.x + FREETEXT_PADDING;
         const y0 = a.rect.y + FREETEXT_PADDING + size * 0.82;
         ops.push(fill, `1 0 0 -1 ${round(x0)} ${round(y0)} cm`, "BT", `/Helv ${round(size)} Tf`);
-        textLines(a.contents).forEach((line, i) => {
+        freeTextLines(a, this.measure).forEach((line, i) => {
           ops.push(i === 0 ? "0 0 Td" : `0 ${round(-size * FREETEXT_LINE_HEIGHT)} Td`);
           ops.push(`${font.encodeText(encodable(font, line)).toString()} Tj`);
         });

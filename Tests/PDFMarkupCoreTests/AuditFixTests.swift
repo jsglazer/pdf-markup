@@ -142,7 +142,7 @@ struct WebContentTerminationTests {
         fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         await fixture.controller.drainIO()
         #expect(fixture.openDocumentCount() == 2)
-        if case let .openDocument(_, _, _, sidecarJSON, _, _) = fixture.transport.sent.last {
+        if case let .openDocument(_, _, _, sidecarJSON, _, _) = fixture.transport.sent.last(where: { if case .openDocument = $0 { true } else { false } }) {
             #expect(sidecarJSON == "kept")
         } else {
             Issue.record("expected openDocument after reload")
@@ -191,11 +191,12 @@ struct SessionIsolationTests {
         let kinds = fixture.transport.sent.map { message -> String in
             switch message {
             case .openDocument: "open"
+            case .markupAccess: "access"
             case .flushRequest: "flush"
             default: "other"
             }
         }
-        #expect(kinds == ["open", "flush"])
+        #expect(kinds == ["open", "access", "flush"])
     }
 
     @Test func sidecarExportCopiesOnTheSessionQueue() async throws {
@@ -477,36 +478,43 @@ struct LibraryModelTests {
         try roots.addRoot(root)
         library.refresh()
         library.open(pdf)
-        #expect(library.grantPrompt == nil)
         guard case .sibling = library.openDocument?.plan else { Issue.record("expected sibling plan"); return }
         #expect(library.recentFiles.map(\.url.lastPathComponent) == ["week1.pdf"])
     }
 
-    @Test func aPDFOutsideEveryRootPromptsAndDecliningOpensInFallback() throws {
+    @Test func aPDFOutsideEveryRootOpensAtOnceAndDefersTheFolderQuestion() throws {
         let pdf = try tmp.file("Elsewhere/deck.pdf")
         library.open(pdf)
-        #expect(library.openDocument == nil)
-        #expect(library.grantPrompt?.folder.lastPathComponent == "Elsewhere")
-        library.declineGrant()
-        #expect(library.grantPrompt == nil)
-        #expect(library.openDocument?.plan == .fallback)
-        // Declined is remembered for the launch: reopening goes straight to fallback, no prompt.
+        // Update003: no prompt on open; the document asks when Markup is first chosen.
+        guard case let .needsGrant(folder) = library.openDocument?.plan else { Issue.record("expected needsGrant plan"); return }
+        #expect(folder.lastPathComponent == "Elsewhere")
+        #expect(library.openDocument?.startInMarkup == false)
+        // "Not Now" from the Markup prompt is remembered for the launch: reopening is plain fallback.
+        library.declineGrant(for: pdf)
+        #expect(library.hasDeclinedGrant(for: pdf))
         library.openDocument = nil
         library.open(pdf)
-        #expect(library.grantPrompt == nil)
         #expect(library.openDocument?.plan == .fallback)
     }
 
-    @Test func grantingTheFolderFromThePromptReopensInSiblingMode() throws {
+    @Test func grantingTheFolderFromTheMarkupPromptReopensInSiblingModeInMarkup() throws {
         let folder = try tmp.dir("Elsewhere")
         let pdf = try tmp.file("Elsewhere/deck.pdf")
         library.open(pdf)
-        library.requestImport(.folder, reopening: pdf)
+        library.requestImport(.folder, reopening: pdf, startsMarkup: true)
         #expect(library.importing)
-        #expect(library.grantPrompt == nil)
         library.finishImport(.success(folder))
         #expect(library.roots.count == 1)
         guard case .sibling = library.openDocument?.plan else { Issue.record("expected sibling plan"); return }
+        #expect(library.openDocument?.startInMarkup == true)
+    }
+
+    @Test func relinkingFromTheBadgeDoesNotForceMarkup() throws {
+        let folder = try tmp.dir("Elsewhere")
+        let pdf = try tmp.file("Elsewhere/deck.pdf")
+        library.requestImport(.folder, reopening: pdf)
+        library.finishImport(.success(folder))
+        #expect(library.openDocument?.startInMarkup == false)
     }
 
     @Test func grantingAFolderThatDoesNotContainThePDFFallsBack() throws {

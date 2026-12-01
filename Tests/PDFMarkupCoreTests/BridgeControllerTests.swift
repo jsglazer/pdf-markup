@@ -39,9 +39,55 @@ struct BridgeControllerTests {
     }
 
     @Test func readyOpensTheDocumentWithASchemeURLNotBytes() async throws {
-        try transport.receiveFromWeb(json: #"{"type":"ready","protocolVersion":2}"#)
+        try transport.receiveFromWeb(json: #"{"type":"ready","protocolVersion":3}"#)
         await controller.drainIO()
-        #expect(transport.sent == [.openDocument(pdfURL: "pdfmarkup://app/__document__/t.pdf", fileName: "deck.pdf", sha256: "s1", sidecarJSON: nil, platform: .ios, storageMode: .sibling)])
+        #expect(transport.sent == [
+            .openDocument(pdfURL: "pdfmarkup://app/__document__/t.pdf", fileName: "deck.pdf", sha256: "s1", sidecarJSON: nil, platform: .ios, storageMode: .sibling),
+            .markupAccess(needsGrant: false, startInMarkup: false),
+        ])
+    }
+
+    @Test func markupOnAGrantedPDFIsAllowedAtOnce() async throws {
+        transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
+        await controller.drainIO()
+        var asked = false
+        controller.onMarkupGrantRequested = { asked = true }
+        try transport.receiveFromWeb(json: #"{"type":"requestMarkupGrant"}"#)
+        #expect(!asked)
+        #expect(transport.sent.last == .enterMarkup)
+    }
+
+    @Test func markupOutsideTheGrantedFoldersAsksFirstAndNotNowEntersMarkup() async throws {
+        let dirs = AppDirectories(applicationSupport: tmp.url.appendingPathComponent("AppSupport2"))
+        let session = DocumentSession(
+            document: identity(pdf, sha: "s1"),
+            primary: nil,
+            fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: CoordinatedFileIO()),
+            ring: SidecarVersionRing(directory: dirs.sidecarHistory, io: CoordinatedFileIO())
+        )
+        let t = MemoryBridgeTransport()
+        let c = DocumentBridgeController(session: session, transport: t, pdfURLForWeb: "pdfmarkup://app/__document__/t.pdf", platform: .macos, initialStorageMode: .fallback, markupNeedsGrant: true)
+        var asked = 0
+        c.onMarkupGrantRequested = { asked += 1 }
+        t.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
+        await c.drainIO()
+        #expect(t.sent.last == .markupAccess(needsGrant: true, startInMarkup: false))
+        t.receiveFromWeb(.requestMarkupGrant)
+        #expect(asked == 1)
+        #expect(t.sent.last == .markupAccess(needsGrant: true, startInMarkup: false)) // nothing until the user answers
+        c.continueToMarkup()
+        #expect(t.sent.last == .enterMarkup)
+        #expect(!c.markupNeedsGrant)
+        t.receiveFromWeb(.requestMarkupGrant) // later Markup requests no longer ask
+        #expect(asked == 1)
+    }
+
+    @Test func modeChangesReachTheShell() throws {
+        var modes: [WebMode] = []
+        controller.onModeChange = { modes.append($0) }
+        try transport.receiveFromWeb(json: #"{"type":"modeChanged","mode":"markup"}"#)
+        try transport.receiveFromWeb(json: #"{"type":"modeChanged","mode":"reading"}"#)
+        #expect(modes == [.markup, .reading])
     }
 
     @Test func saveSceneIsWrittenAndAcknowledged() async throws {

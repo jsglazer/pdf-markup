@@ -1,18 +1,21 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   cssColor,
   FREETEXT_LINE_HEIGHT,
+  FREETEXT_MIN_WIDTH,
   FREETEXT_PADDING,
+  freeTextLines,
   hitTest,
   isTextMarkup,
   lineStrip,
   mergeLineRects,
   quadFromRect,
-  textLines,
+  wrapText,
   type Annot,
+  type Measure,
   type Quad,
 } from "../annotations/model";
-import type { AnnotState, DocumentController, Mode } from "../controller/documentController";
+import type { AnnotState, AnnotTextEdit, DocumentController, Mode } from "../controller/documentController";
 import type { Point, Rect, Size } from "../geometry/coords";
 import type { PdfDocumentSource } from "../pdf/pdfSource";
 
@@ -33,6 +36,7 @@ type Drag =
   | { kind: "text"; anchor: Range | null; start: Point; quads: Quad[] }
   | { kind: "ink"; points: Point[] }
   | { kind: "move"; id: string; start: Point; dx: number; dy: number }
+  | { kind: "resize"; id: string; start: Point; width: number; dw: number }
   | { kind: "tap"; start: Point };
 
 /**
@@ -97,11 +101,11 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
           range.setStart(pos.offsetNode, pos.offset);
         }
       }
+      if (range && text.contains(range.startContainer) && range.startContainer.nodeType === Node.TEXT_NODE) return range;
+      return nearestCaret(text, clientX, clientY);
     } finally {
       input.style.pointerEvents = "";
     }
-    if (!range || !text.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) return null;
-    return range;
   };
 
   /** Quads (one per line) covering the text between two carets. */
@@ -133,7 +137,10 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
     const tool = annot.tool;
     e.currentTarget.setPointerCapture(e.pointerId);
     e.preventDefault();
-    if (tool === "select") {
+    const selected = annot.selectedId ? annots.find((a) => a.id === annot.selectedId) : undefined;
+    if (selected?.kind === "freetext" && onResizeHandle(selected, p, HIT_SLOP_PX / zoom)) {
+      dragRef.current = { kind: "resize", id: selected.id, start: p, width: selected.rect.width, dw: 0 };
+    } else if (tool === "select") {
       const hit = hitTest(annots, p, HIT_SLOP_PX / zoom);
       controller.selectAnnot(hit?.id ?? null);
       dragRef.current = hit && !isTextMarkup(hit.kind) ? { kind: "move", id: hit.id, start: p, dx: 0, dy: 0 } : null;
@@ -158,6 +165,8 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
     } else if (d.kind === "move") {
       d.dx = p.x - d.start.x;
       d.dy = p.y - d.start.y;
+    } else if (d.kind === "resize") {
+      d.dw = Math.max(FREETEXT_MIN_WIDTH - d.width, p.x - d.start.x);
     } else if (d.kind === "text") {
       if (d.anchor) {
         const caret = caretAt(e.clientX, e.clientY);
@@ -181,8 +190,16 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
       controller.addInkStroke(page, d.points);
     } else if (d.kind === "move") {
       controller.moveAnnot(d.id, d.dx, d.dy);
+    } else if (d.kind === "resize") {
+      controller.resizeFreeText(d.id, d.width + d.dw);
     } else if (d.kind === "tap" && (tool === "note" || tool === "freetext")) {
-      controller.beginAnnotText(tool, page, toPage(e.clientX, e.clientY));
+      const at = toPage(e.clientX, e.clientY);
+      // The Text tool on an existing text box edits it rather than starting a new one on top of it.
+      const hit = tool === "freetext" ? hitTest(annots, at, HIT_SLOP_PX / zoom) : null;
+      if (hit?.kind === "freetext") {
+        controller.selectAnnot(hit.id);
+        controller.beginAnnotText("freetext", page, at, hit.id);
+      } else controller.beginAnnotText(tool, page, at);
     }
   };
 
@@ -196,30 +213,68 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
   };
 
   const moving = preview?.kind === "move" ? preview : null;
+  const resizing = preview?.kind === "resize" ? preview : null;
+  const measure = controller.measureText;
+  const inlineEdit = annot.textEdit?.kind === "freetext" && annot.textEdit.page === page ? annot.textEdit : null;
+  /** What the layer draws for `a`: the live width while its resize handle is dragged. */
+  const shown = (a: Annot): Annot =>
+    resizing?.id === a.id ? { ...a, rect: { ...a.rect, width: a.rect.width + resizing.dw } } : a;
   const previewColor = isTextMarkup(annot.tool) ? annot.colors[annot.tool as Annot["kind"]] : annot.colors.ink;
 
   return (
     <div ref={rootRef} className={`annot-layer${active ? " active" : ""}`} data-annot-page={page}>
+      {/* Highlights get their own SVG that multiply-blends as a whole with the PDF canvas below. Blending
+          inside one filtered SVG would blend with the SVG's own transparent backdrop (a filter isolates it),
+          which painted highlights as opaque boxes over the text whenever a style profile sets a page filter. */}
+      <svg className="annot-svg annot-svg-highlights" viewBox={`0 0 ${sizePt.width} ${sizePt.height}`} preserveAspectRatio="none">
+        {annots
+          .filter((a) => a.kind === "highlight")
+          .map((a) => (
+            <g key={a.id} transform={moving?.id === a.id ? `translate(${moving.dx} ${moving.dy})` : undefined}>
+              <AnnotShape a={a} />
+            </g>
+          ))}
+        {preview?.kind === "text" &&
+          annot.tool === "highlight" &&
+          preview.quads.map((q, i) => <polygon key={i} points={pts([q[0], q[1], q[3], q[2]])} fill={cssColor(previewColor)} />)}
+      </svg>
       <svg className="annot-svg" viewBox={`0 0 ${sizePt.width} ${sizePt.height}`} preserveAspectRatio="none">
-        {annots.map((a) => (
-          <g key={a.id} transform={moving?.id === a.id ? `translate(${moving.dx} ${moving.dy})` : undefined}>
-            <AnnotShape a={a} />
-          </g>
-        ))}
+        {annots
+          .filter((a) => a.kind !== "highlight" && a.id !== inlineEdit?.id)
+          .map((a) => (
+            <g key={a.id} transform={moving?.id === a.id ? `translate(${moving.dx} ${moving.dy})` : undefined}>
+              <AnnotShape a={shown(a)} measure={measure} />
+            </g>
+          ))}
         {annot.selectedId &&
+          !inlineEdit &&
           annots
             .filter((a) => a.id === annot.selectedId)
+            .map(shown)
             .map((a) => (
-              <rect
-                key="sel"
-                className="annot-selection"
-                x={a.rect.x - 2 + (moving?.id === a.id ? moving.dx : 0)}
-                y={a.rect.y - 2 + (moving?.id === a.id ? moving.dy : 0)}
-                width={a.rect.width + 4}
-                height={a.rect.height + 4}
-              />
+              <g key="sel">
+                <rect
+                  className="annot-selection"
+                  x={a.rect.x - 2 + (moving?.id === a.id ? moving.dx : 0)}
+                  y={a.rect.y - 2 + (moving?.id === a.id ? moving.dy : 0)}
+                  width={a.rect.width + 4}
+                  height={a.rect.height + 4}
+                />
+                {a.kind === "freetext" && active && !moving && (
+                  // Resize handle: drag sideways to change the box width; the text re-wraps.
+                  <rect
+                    className="annot-resize-handle"
+                    x={a.rect.x + a.rect.width + 2 - 3 / zoom}
+                    y={a.rect.y + a.rect.height / 2 - 6 / zoom}
+                    width={6 / zoom}
+                    height={12 / zoom}
+                    rx={2 / zoom}
+                  />
+                )}
+              </g>
             ))}
         {preview?.kind === "text" &&
+          annot.tool !== "highlight" &&
           preview.quads.map((q, i) => (
             <polygon key={i} points={pts([q[0], q[1], q[3], q[2]])} fill={cssColor(previewColor, 0.35)} />
           ))}
@@ -249,20 +304,126 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
           onDoubleClick={onDoubleClick}
         />
       )}
+      {active && inlineEdit && (
+        <InlineTextEditor
+          key={`${inlineEdit.id ?? "new"}-${inlineEdit.at.x}-${inlineEdit.at.y}`}
+          edit={inlineEdit}
+          zoom={zoom}
+          fontSize={(inlineEdit.id ? controller.annotation(inlineEdit.id)?.fontSize : undefined) ?? annot.textSize}
+          color={(inlineEdit.id ? controller.annotation(inlineEdit.id)?.color : undefined) ?? annot.colors.freetext}
+          measure={measure}
+          onCommit={controller.commitAnnotText}
+        />
+      )}
     </div>
   );
+}
+
+/** How far (in multiples of the nearest run's height) a press may miss the text and still snap to it. */
+const SNAP_LINES = 1.5;
+
+/**
+ * A press that misses every text run (in the margin, between lines, past the end of a line) snaps to the
+ * nearest run: its start or end when the press is beside it, otherwise the character under the press's x.
+ * Null when nothing is close (a scan, or a figure) — the drag then marks an area instead.
+ */
+export function nearestCaret(text: HTMLElement, clientX: number, clientY: number): Range | null {
+  let best: { node: Text; rect: DOMRect; score: number } | null = null;
+  for (const span of text.querySelectorAll("span")) {
+    const node = span.firstChild;
+    if (!(node instanceof Text) || !node.data.trim()) continue;
+    const r = span.getBoundingClientRect();
+    if (r.height <= 0) continue;
+    const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+    if (dy > r.height * SNAP_LINES) continue;
+    const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+    const score = dy * 4 + dx; // the same line first, then the closest run along it
+    if (!best || score < best.score) best = { node, rect: r, score };
+  }
+  if (!best) return null;
+  const { node, rect } = best;
+  const range = document.createRange();
+  if (clientX <= rect.left) range.setStart(node, 0);
+  else if (clientX >= rect.right) range.setStart(node, node.data.length);
+  else {
+    const doc = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
+    const inside = doc.caretRangeFromPoint?.(clientX, (rect.top + rect.bottom) / 2);
+    if (inside && inside.startContainer === node) return inside;
+    range.setStart(node, Math.round((node.data.length * (clientX - rect.left)) / rect.width));
+  }
+  return range;
 }
 
 function pts(points: readonly Point[]): string {
   return points.map((p) => `${p.x},${p.y}`).join(" ");
 }
 
-function AnnotShape({ a }: { a: Annot }) {
+/** True when `p` (page points) is on the resize handle at the middle of a text box's right edge. */
+function onResizeHandle(a: Annot, p: Point, slop: number): boolean {
+  const x = a.rect.x + a.rect.width + 2;
+  const y = a.rect.y + a.rect.height / 2;
+  return Math.abs(p.x - x) <= slop && Math.abs(p.y - y) <= Math.max(slop, 6);
+}
+
+/**
+ * A text box edited in place: a textarea over the box, in the box's font, size, colour and width, that
+ * grows as the text wraps. Click elsewhere, Esc or ⌘↩ finishes; an empty box is removed.
+ */
+function InlineTextEditor(p: { edit: AnnotTextEdit; zoom: number; fontSize: number; color: Annot["color"]; measure: Measure; onCommit: (text: string) => void }) {
+  const { edit, zoom, fontSize, measure } = p;
+  const [text, setText] = useState(edit.text);
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const done = useRef(false);
+  const finish = () => {
+    if (done.current) return;
+    done.current = true;
+    p.onCommit(ref.current?.value ?? text);
+  };
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  const lines = Math.max(1, wrapText(text, edit.width - 2 * FREETEXT_PADDING, fontSize, measure).length);
+  return (
+    <textarea
+      ref={ref}
+      className="annot-inline-text"
+      aria-label={edit.id ? "Edit text box" : "New text box"}
+      value={text}
+      spellCheck={false}
+      wrap="soft"
+      style={{
+        left: edit.at.x * zoom,
+        top: edit.at.y * zoom,
+        width: edit.width * zoom,
+        height: (lines * fontSize * FREETEXT_LINE_HEIGHT + 2 * FREETEXT_PADDING) * zoom + 2,
+        padding: FREETEXT_PADDING * zoom,
+        fontSize: fontSize * zoom,
+        lineHeight: FREETEXT_LINE_HEIGHT,
+        color: cssColor(p.color),
+      }}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={finish}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+          e.preventDefault();
+          finish();
+        }
+      }}
+    />
+  );
+}
+
+function AnnotShape({ a, measure }: { a: Annot; measure?: Measure }) {
   const color = cssColor(a.color);
   switch (a.kind) {
     case "highlight":
       return (
-        <g className="annot-highlight" opacity={a.opacity}>
+        <g opacity={a.opacity}>
           {a.contents && <title>{a.contents}</title>}
           {(a.quads ?? []).map((q, i) => (
             <polygon key={i} points={pts([q[0], q[1], q[3], q[2]])} fill={color} />
@@ -304,7 +465,7 @@ function AnnotShape({ a }: { a: Annot }) {
       const size = a.fontSize ?? 14;
       return (
         <text className="annot-freetext" fill={color} fontSize={size} opacity={a.opacity}>
-          {textLines(a.contents).map((line, i) => (
+          {freeTextLines(a, measure ?? ((t, sz) => t.length * sz * 0.55)).map((line, i) => (
             <tspan key={i} x={a.rect.x + FREETEXT_PADDING} y={a.rect.y + FREETEXT_PADDING + size * 0.82 + i * size * FREETEXT_LINE_HEIGHT}>
               {line || " "}
             </tspan>

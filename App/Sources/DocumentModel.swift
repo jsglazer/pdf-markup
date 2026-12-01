@@ -25,9 +25,14 @@ final class DocumentModel {
     private(set) var exportedFile: URL?
     private(set) var sidecarToShare: URL?
     var alertMessage: String?
+    /// The web core's mode (the fallback badge shows only in Markup).
+    private(set) var webMode: WebMode = .reading
+    /// Set while the "save markup next to this PDF?" prompt is up: the folder to suggest (Update003).
+    var markupGrantFolder: URL?
 
     @ObservationIgnored private let environment: AppEnvironment
     @ObservationIgnored private let plan: SidecarAccessPlan
+    @ObservationIgnored private let startInMarkup: Bool
     @ObservationIgnored private let schemeHandler: AppSchemeHandler
     @ObservationIgnored private let transport = WebViewBridgeTransport()
     @ObservationIgnored private let navigationDelegate = LocalOnlyNavigationDelegate()
@@ -38,9 +43,10 @@ final class DocumentModel {
     /// The DevStyle profile showing (set by the screen before `load()` and whenever it changes).
     @ObservationIgnored private var profileCSS = ""
 
-    init(pdfURL: URL, plan: SidecarAccessPlan, environment: AppEnvironment) {
+    init(pdfURL: URL, plan: SidecarAccessPlan, startInMarkup: Bool = false, environment: AppEnvironment) {
         self.pdfURL = pdfURL
         self.plan = plan
+        self.startInMarkup = startInMarkup
         self.environment = environment
         let webRoot = Bundle.main.url(forResource: "web", withExtension: nil) ?? Bundle.main.bundleURL.appendingPathComponent("web")
         schemeHandler = AppSchemeHandler(webRoot: webRoot)
@@ -85,8 +91,15 @@ final class DocumentModel {
                 transport: transport,
                 pdfURLForWeb: pdfURLForWeb,
                 platform: Self.platform,
-                initialStorageMode: initialMode
+                initialStorageMode: initialMode,
+                markupNeedsGrant: { if case .needsGrant = plan { true } else { false } }(),
+                startInMarkup: startInMarkup
             )
+            controller.onMarkupGrantRequested = { [weak self] in
+                guard let self, case let .needsGrant(folder) = self.plan else { return }
+                self.markupGrantFolder = folder
+            }
+            controller.onModeChange = { [weak self] mode in self?.webMode = mode }
             controller.onStorageModeChange = { [weak self] mode in self?.storageMode = mode }
             controller.onExportReady = { [weak self] name, bytes in self?.exportReady(fileName: name, bytes: bytes) }
             controller.onExportFailed = { [weak self] message in self?.alertMessage = "Export failed: \(message)" }
@@ -132,6 +145,14 @@ final class DocumentModel {
             return
         }
         webView.load(URLRequest(url: AppSchemeHandler.indexURL))
+    }
+
+    // MARK: Markup folder prompt (Update003)
+
+    /// "Not Now": mark up with the on-device sidecar; the prompt does not come back for this document.
+    func continueMarkupWithoutGrant() {
+        markupGrantFolder = nil
+        controller?.continueToMarkup()
     }
 
     // MARK: D8 flush points

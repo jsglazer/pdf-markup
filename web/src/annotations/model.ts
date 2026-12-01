@@ -221,14 +221,67 @@ export function hitTest(annots: readonly Annot[], p: Point, slop: number): Annot
   return null;
 }
 
-/** Splits free text into its lines (no automatic wrapping, as with the app's Markdown notes). */
+/** Splits free text into its hard lines (the line breaks the user typed). */
 export function textLines(text: string): string[] {
   return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
-/** Free-text rect for `lines` at `fontSize`, top-left at `at`, given a width measurer (Helvetica). */
-export function freeTextRect(at: Point, lines: readonly string[], fontSize: number, measure: (s: string, size: number) => number): Rect {
-  const width = Math.max(fontSize, ...lines.map((l) => measure(l, fontSize)));
-  const height = lines.length * fontSize * FREETEXT_LINE_HEIGHT;
-  return { x: at.x, y: at.y, width: width + 2 * FREETEXT_PADDING, height: height + 2 * FREETEXT_PADDING };
+/** Default width of a new text box, in points (narrower when the page edge is closer). */
+export const FREETEXT_DEFAULT_WIDTH = 220;
+/** Narrowest a text box may be resized to, in points. */
+export const FREETEXT_MIN_WIDTH = 30;
+
+export type Measure = (s: string, size: number) => number;
+
+/**
+ * Word-wraps free text to `width` points (the text box's inner width): each typed line is broken at
+ * spaces so it fits, and a single word longer than the box is broken between characters. Typed line
+ * breaks and blank lines are kept.
+ */
+export function wrapText(text: string, width: number, fontSize: number, measure: Measure): string[] {
+  const max = Math.max(width, fontSize) + 0.5; // tolerance: boxes sized to their longest line stay one line
+  const out: string[] = [];
+  for (const hard of textLines(text)) {
+    if (measure(hard, fontSize) <= max) {
+      out.push(hard);
+      continue;
+    }
+    let line = "";
+    for (const word of hard.split(/(?<= )/)) {
+      // `word` keeps its trailing space; a line may overflow only by trailing spaces.
+      if (measure((line + word).trimEnd(), fontSize) <= max) {
+        line += word;
+        continue;
+      }
+      if (line) out.push(line.trimEnd());
+      line = "";
+      let rest = word;
+      while (measure(rest.trimEnd(), fontSize) > max) {
+        let n = 1;
+        while (n < rest.length && measure(rest.slice(0, n + 1), fontSize) <= max) n++;
+        out.push(rest.slice(0, n));
+        rest = rest.slice(n);
+      }
+      line = rest;
+    }
+    out.push(line.trimEnd());
+  }
+  return out;
+}
+
+/** The lines a text box draws: its text wrapped to the box's inner width. */
+export function freeTextLines(a: Pick<Annot, "contents" | "rect" | "fontSize">, measure: Measure): string[] {
+  return wrapText(a.contents, a.rect.width - 2 * FREETEXT_PADDING, a.fontSize ?? 14, measure);
+}
+
+/** Text-box rect with its top-left at `at` and outer width `width`: tall enough for the wrapped text. */
+export function freeTextRect(at: Point, text: string, fontSize: number, width: number, measure: Measure): Rect {
+  const lines = wrapText(text, width - 2 * FREETEXT_PADDING, fontSize, measure);
+  const height = Math.max(1, lines.length) * fontSize * FREETEXT_LINE_HEIGHT;
+  return { x: at.x, y: at.y, width, height: height + 2 * FREETEXT_PADDING };
+}
+
+/** Width for a new text box at `x` on a page `pageWidth` points wide. */
+export function newFreeTextWidth(x: number, pageWidth: number): number {
+  return Math.max(FREETEXT_MIN_WIDTH * 2, Math.min(FREETEXT_DEFAULT_WIDTH, pageWidth - x - 12));
 }

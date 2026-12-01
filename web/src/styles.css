@@ -56,8 +56,11 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 /* Native PDF annotations (Update002): drawn above the PDF canvas, below the Excalidraw layers. */
 .annot-layer { position: absolute; inset: 0; pointer-events: none; }
 .annot-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; filter: var(--page-filter); }
-.annot-highlight { mix-blend-mode: multiply; }
+.annot-svg-highlights { mix-blend-mode: multiply; }
 .annot-freetext { font-family: Helvetica, Arial, sans-serif; white-space: pre; }
+.annot-resize-handle { fill: var(--accent); stroke: white; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+/* A text box edited in place (Update003): Helvetica like the box itself, wrapped at the box width. */
+.annot-inline-text { position: absolute; box-sizing: border-box; margin: 0; border: 0; outline: 1px dashed var(--accent); outline-offset: 0; border-radius: 2px; background: rgba(255, 255, 255, 0.85); font-family: Helvetica, Arial, sans-serif; white-space: pre-wrap; overflow-wrap: break-word; overflow: hidden; resize: none; pointer-events: auto; -webkit-user-select: text; user-select: text; touch-action: auto; z-index: 2; }
 .annot-selection { fill: none; stroke: var(--accent); stroke-width: 1.5px; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 .annot-input { position: absolute; inset: 0; pointer-events: auto; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .annot-input.tool-highlight, .annot-input.tool-underline, .annot-input.tool-strikeout, .annot-input.tool-freetext { cursor: text; }
@@ -68,10 +71,8 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 .toolbar button.swatch.active { border-color: var(--fg); box-shadow: 0 0 0 2px var(--accent); }
 .toolbar button:disabled { opacity: 0.45; }
 .annot-text-input { font: 15px var(--ui-font); min-height: 90px; }
-/* PDF.js text layer (from pdfjs-dist/web/pdf_viewer.css, trimmed): invisible text runs used only to find
-   which characters a highlight / underline / strike-out drag covers. The zoom comes in through
-   --total-scale-factor on the element. */
-.annot-layer .textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+/* PDF.js text layer (from pdfjs-dist/web/pdf_viewer.css, trimmed): invisible text runs used only to find which characters a highlight / underline / strike-out drag covers. The zoom comes in through --total-scale-factor on the element. It must take pointer events (the .annot-layer around it does not), or caretRangeFromPoint never lands on its text; the input layer above it still receives the drags. */
+.annot-layer .textLayer { position: absolute; inset: 0; overflow: clip; pointer-events: auto; line-height: 1; text-align: initial; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
 .annot-layer .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; }
 .annot-layer .textLayer > :not(.markedContent), .annot-layer .textLayer .markedContent span:not(.markedContent) { --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
 .annot-layer .textLayer .markedContent { display: contents; }

@@ -41,6 +41,13 @@ public final class DocumentBridgeController {
     public var onNotice: ((String) -> Void)?
     /// The document cannot be used (e.g. bridge protocol mismatch).
     public var onFatalError: ((String) -> Void)?
+    /// Markup was chosen for a PDF outside every granted folder: the shell asks the user (Update003).
+    public var onMarkupGrantRequested: (() -> Void)?
+    /// The web core changed mode (the shell shows the fallback badge only in Markup).
+    public var onModeChange: ((WebMode) -> Void)?
+    /// Whether entering Markup must first ask to grant the PDF's folder; cleared by `continueToMarkup()`.
+    public private(set) var markupNeedsGrant: Bool
+    private let startInMarkup: Bool
 
     public init(
         session: DocumentSession,
@@ -48,8 +55,12 @@ public final class DocumentBridgeController {
         pdfURLForWeb: String,
         platform: BridgePlatform,
         initialStorageMode: StorageMode = .sibling,
+        markupNeedsGrant: Bool = false,
+        startInMarkup: Bool = false,
         flushTimeout: Duration = DocumentBridgeController.defaultFlushTimeout
     ) {
+        self.markupNeedsGrant = markupNeedsGrant
+        self.startInMarkup = startInMarkup
         self.session = session
         self.transport = transport
         self.pdfURLForWeb = pdfURLForWeb
@@ -136,6 +147,7 @@ public final class DocumentBridgeController {
                     platform: self.platform,
                     storageMode: opened.storageMode
                 ))
+                self.transport.send(.markupAccess(needsGrant: self.markupNeedsGrant, startInMarkup: self.startInMarkup))
             }
         case let .saveScene(requestId, sidecarJSON):
             runInOrder { [weak self] session in
@@ -167,9 +179,20 @@ public final class DocumentBridgeController {
             }
         case let .exportFailed(message):
             onExportFailed?(message)
+        case .requestMarkupGrant:
+            if markupNeedsGrant { onMarkupGrantRequested?() } else { transport.send(.enterMarkup) }
+        case let .modeChanged(mode):
+            onModeChange?(mode)
         case let .log(level, message):
             onLog?(level, message)
         }
+    }
+
+    /// The user declined to grant the PDF's folder ("Not Now"): enter Markup with the fallback sidecar,
+    /// and do not ask again for this document.
+    public func continueToMarkup() {
+        markupNeedsGrant = false
+        transport.send(.enterMarkup)
     }
 
     private func sendFailed(_ message: NativeToWebMessage, reason: String) {

@@ -7,7 +7,9 @@ import Foundation
 /// `pdfmarkup://` URL that the app's `WKURLSchemeHandler` serves.
 public enum BridgeProtocol {
     /// v2 (Update002): `savePdf` / `pdfSaveResult` for native annotations written into the PDF.
-    public static let version = 2
+    /// v3 (Update003): `markupAccess` / `enterMarkup` / `requestMarkupGrant` / `modeChanged` — the folder
+    /// prompt waits until Markup is chosen.
+    public static let version = 3
     /// Name of the WKScriptMessageHandler the web core posts to.
     public static let handlerName = "pdfMarkupBridge"
     /// JavaScript entry point the native side calls with one JSON string argument.
@@ -31,6 +33,13 @@ public enum FlushReason: String, Codable, Sendable {
     case conflict
 }
 
+/// The web core's mode, reported by `modeChanged`.
+public enum WebMode: String, Codable, Sendable {
+    case reading
+    case markup
+    case annotate
+}
+
 public enum BridgeLogLevel: String, Codable, Sendable {
     case info
     case warn
@@ -47,6 +56,11 @@ public enum NativeToWebMessage: Equatable, Sendable {
     case requestExport
     /// Answer to `savePdf`.
     case pdfSaveResult(requestId: String, ok: Bool, error: String?)
+    /// Sent right after `openDocument`. `needsGrant`: entering Markup first sends `requestMarkupGrant`.
+    /// `startInMarkup`: the folder was just granted from that prompt, so open straight into Markup.
+    case markupAccess(needsGrant: Bool, startInMarkup: Bool)
+    /// "Not Now" on the folder prompt: enter Markup with the on-device (fallback) sidecar.
+    case enterMarkup
 }
 
 // MARK: - Web → Native
@@ -61,6 +75,9 @@ public enum WebToNativeMessage: Equatable, Sendable {
     case exportFailed(message: String)
     /// Native annotations: the whole annotated PDF, written in place over the original file.
     case savePdf(requestId: String, pdfBase64: String)
+    /// Markup was chosen for a PDF outside every granted folder: ask the user whether to grant it.
+    case requestMarkupGrant
+    case modeChanged(mode: WebMode)
     case log(level: BridgeLogLevel, message: String)
 }
 
@@ -71,6 +88,7 @@ private enum TypeKey: String, CodingKey { case type }
 extension NativeToWebMessage: Codable {
     private enum K: String, CodingKey {
         case type, pdfURL, fileName, sha256, sidecarJSON, platform, storageMode, requestId, ok, error, reason
+        case needsGrant, startInMarkup
     }
 
     public init(from decoder: Decoder) throws {
@@ -108,6 +126,10 @@ extension NativeToWebMessage: Codable {
                 ok: c.decode(Bool.self, forKey: .ok),
                 error: c.decodeNullable(String.self, forKey: .error)
             )
+        case "markupAccess":
+            self = try .markupAccess(needsGrant: c.decode(Bool.self, forKey: .needsGrant), startInMarkup: c.decode(Bool.self, forKey: .startInMarkup))
+        case "enterMarkup":
+            self = .enterMarkup
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown message type \(type)")
         }
@@ -144,13 +166,19 @@ extension NativeToWebMessage: Codable {
             try c.encode(requestId, forKey: .requestId)
             try c.encode(ok, forKey: .ok)
             try c.encode(error, forKey: .error)
+        case let .markupAccess(needsGrant, startInMarkup):
+            try c.encode("markupAccess", forKey: .type)
+            try c.encode(needsGrant, forKey: .needsGrant)
+            try c.encode(startInMarkup, forKey: .startInMarkup)
+        case .enterMarkup:
+            try c.encode("enterMarkup", forKey: .type)
         }
     }
 }
 
 extension WebToNativeMessage: Codable {
     private enum K: String, CodingKey {
-        case type, protocolVersion, requestId, sidecarJSON, dirty, saved, fileName, pdfBase64, message, level
+        case type, protocolVersion, requestId, sidecarJSON, dirty, saved, fileName, pdfBase64, message, level, mode
     }
 
     public init(from decoder: Decoder) throws {
@@ -171,6 +199,10 @@ extension WebToNativeMessage: Codable {
             self = try .exportFailed(message: c.decode(String.self, forKey: .message))
         case "savePdf":
             self = try .savePdf(requestId: c.decode(String.self, forKey: .requestId), pdfBase64: c.decode(String.self, forKey: .pdfBase64))
+        case "requestMarkupGrant":
+            self = .requestMarkupGrant
+        case "modeChanged":
+            self = try .modeChanged(mode: c.decode(WebMode.self, forKey: .mode))
         case "log":
             self = try .log(level: c.decode(BridgeLogLevel.self, forKey: .level), message: c.decode(String.self, forKey: .message))
         default:
@@ -206,6 +238,11 @@ extension WebToNativeMessage: Codable {
             try c.encode("savePdf", forKey: .type)
             try c.encode(requestId, forKey: .requestId)
             try c.encode(pdfBase64, forKey: .pdfBase64)
+        case .requestMarkupGrant:
+            try c.encode("requestMarkupGrant", forKey: .type)
+        case let .modeChanged(mode):
+            try c.encode("modeChanged", forKey: .type)
+            try c.encode(mode, forKey: .mode)
         case let .log(level, message):
             try c.encode("log", forKey: .type)
             try c.encode(level, forKey: .level)

@@ -126,7 +126,8 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
           onEditText={controller.editSelectedAnnotText}
         />
       )}
-      {state.annot.textEdit && (
+      {/* Sticky notes use the dialog; text boxes are edited in place on the page (AnnotationLayer). */}
+      {state.annot.textEdit?.kind === "note" && (
         <AnnotTextDialog
           key={`${state.annot.textEdit.id ?? "new"}-${state.annot.textEdit.page}-${state.annot.textEdit.at.x}-${state.annot.textEdit.at.y}`}
           edit={state.annot.textEdit}

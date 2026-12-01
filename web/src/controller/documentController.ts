@@ -2,6 +2,8 @@ import { AnnotationStore } from "../annotations/annotationStore";
 import {
   FREETEXT_SIZES,
   freeTextRect,
+  FREETEXT_MIN_WIDTH,
+  newFreeTextWidth,
   INK_WIDTHS,
   inkBounds,
   isTextMarkup,
@@ -10,9 +12,9 @@ import {
   boundsOfQuads,
   sameColor,
   simplifyPath,
-  textLines,
   type Annot,
   type AnnotKind,
+  type Measure,
   type Quad,
   type RGB,
   type TextMarkupKind,
@@ -46,13 +48,18 @@ export type Mode = "reading" | "markup" | "annotate";
 
 export type AnnotTool = "select" | AnnotKind;
 
-/** The note / free-text dialog: a new one at `at`, or editing annotation `id`. */
+/**
+ * Text being entered: a sticky note's comment (in a dialog) or a text box (edited in place on the page).
+ * A new one at `at`, or editing annotation `id`.
+ */
 export interface AnnotTextEdit {
   kind: "note" | "freetext";
   page: number;
   at: Point;
   id: string | null;
   text: string;
+  /** Text box only: outer width in points; the text wraps inside it. */
+  width: number;
 }
 
 export interface AnnotState {
@@ -118,6 +125,8 @@ export interface ControllerState {
   richEditRequest: number;
   /** Native PDF annotations (Annotate mode). */
   annot: AnnotState;
+  /** The PDF's folder is not granted: entering Markup asks the shell first (Update003). */
+  markupNeedsGrant: boolean;
 }
 
 export interface ControllerDeps {
@@ -149,6 +158,7 @@ const INITIAL: ControllerState = {
   canInsertRich: false,
   richEditRequest: 0,
   annot: DEFAULT_ANNOT,
+  markupNeedsGrant: false,
 };
 
 /**
@@ -168,6 +178,10 @@ export class DocumentController {
   private annotated: AnnotatedPdf | null = null;
   private annotStore: AnnotationStore | null = null;
   private readonly pendingPdfSaves = new Map<string, (ok: boolean) => void>();
+  /** The page Markup was asked for while the shell's folder prompt is up. */
+  private markupRequestPage: number | null = null;
+  /** markupAccess asked to start in Markup before the document finished loading. */
+  private startInMarkupWhenReady = false;
   /** The ink annotation consecutive strokes join (same page, colour and width) until the tool changes. */
   private inkGroup: string | null = null;
 
@@ -254,10 +268,17 @@ export class DocumentController {
   setMode(mode: Mode, initialActivePage: number | null): void {
     if (mode === this.state.mode) return;
     if (mode === "annotate" && !this.state.annot.available) return;
+    if (mode === "markup" && this.state.markupNeedsGrant) {
+      // Excalidraw markup is opt-in: the folder prompt appears only now, not when the PDF opens.
+      this.markupRequestPage = initialActivePage;
+      this.deps.transport.send({ type: "requestMarkupGrant" });
+      return;
+    }
     if (this.state.mode !== "reading") void this.flush("modeExit");
     this.inkGroup = null;
     const annot = { ...this.state.annot, selectedId: null, textEdit: null };
     this.set({ mode, activePage: mode === "markup" ? initialActivePage : null, annot });
+    this.deps.transport.send({ type: "modeChanged", mode });
   }
 
   /** Moves the single live instance to `page`, flushing the page it leaves first (D5, D8). */
@@ -325,7 +346,7 @@ export class DocumentController {
   setTextSize = (size: number): void => {
     const sel = this.selectedAnnot();
     if (sel?.kind === "freetext" && this.annotated) {
-      const rect = freeTextRect({ x: sel.rect.x, y: sel.rect.y }, textLines(sel.contents), size, this.annotated.measure);
+      const rect = freeTextRect({ x: sel.rect.x, y: sel.rect.y }, sel.contents, size, sel.rect.width, this.annotated.measure);
       this.annotStore?.update(sel.id, { fontSize: size, rect });
     }
     this.patchAnnot({ textSize: size });
@@ -406,10 +427,25 @@ export class DocumentController {
     this.annotStore?.update(id, paths ? { rect, paths } : { rect });
   }
 
-  /** Opens the note / free-text dialog for a new annotation at `at`, or for editing `id`. */
+  /** Width of `text` in the font text boxes are written with (Helvetica); a rough estimate without a PDF. */
+  measureText: Measure = (text, size) => this.annotated?.measure(text, size) ?? text.length * size * 0.55;
+
+  /** Starts entering text: a new note / text box at `at`, or editing `id`. */
   beginAnnotText(kind: "note" | "freetext", page: number, at: Point, id: string | null = null): void {
-    const text = id ? (this.annotStore?.get(id)?.contents ?? "") : "";
-    this.patchAnnot({ textEdit: { kind, page, at, id, text } });
+    const existing = id ? this.annotStore?.get(id) : undefined;
+    const text = existing?.contents ?? "";
+    const pageWidth = this.state.pageSizes[page - 1]?.width ?? at.x + 240;
+    const width = existing ? existing.rect.width : newFreeTextWidth(at.x, pageWidth);
+    this.patchAnnot({ textEdit: { kind, page, at: existing ? { x: existing.rect.x, y: existing.rect.y } : at, id, text, width } });
+  }
+
+  /** Text-box resize handle: a new outer width (the height follows the re-wrapped text). */
+  resizeFreeText(id: string, width: number): void {
+    const a = this.annotStore?.get(id);
+    if (!a || a.kind !== "freetext") return;
+    const w = Math.max(FREETEXT_MIN_WIDTH, width);
+    if (Math.abs(w - a.rect.width) < 0.5) return;
+    this.annotStore?.update(id, { rect: freeTextRect({ x: a.rect.x, y: a.rect.y }, a.contents, a.fontSize ?? this.state.annot.textSize, w, this.measureText) });
   }
 
   editSelectedAnnotText = (): void => {
@@ -433,9 +469,11 @@ export class DocumentController {
         if (existing) store.remove(existing.id);
         return;
       }
-      const rect = freeTextRect(existing ? { x: existing.rect.x, y: existing.rect.y } : edit.at, textLines(text), size, annotated.measure);
-      if (existing) store.update(existing.id, { contents: text, rect });
-      else {
+      const rect = freeTextRect(existing ? { x: existing.rect.x, y: existing.rect.y } : edit.at, text, size, edit.width, annotated.measure);
+      if (existing) {
+        // Unchanged text leaves the annotation (and another app's box size) untouched.
+        if (existing.contents !== text) store.update(existing.id, { contents: text, rect });
+      } else {
         const id = annotated.newId();
         store.add({ id, page: edit.page, kind: "freetext", color: this.state.annot.colors.freetext, opacity: 1, rect, contents: text, fontSize: size });
         this.patchAnnot({ selectedId: id });
@@ -478,6 +516,18 @@ export class DocumentController {
       case "requestExport":
         await this.exportFlattened();
         return;
+      case "markupAccess":
+        this.set({ markupNeedsGrant: message.needsGrant });
+        if (message.startInMarkup) {
+          if (this.state.phase === "ready") this.setMode("markup", 1);
+          else this.startInMarkupWhenReady = true;
+        }
+        return;
+      case "enterMarkup":
+        this.set({ markupNeedsGrant: false });
+        if (this.state.phase === "ready") this.setMode("markup", this.markupRequestPage ?? 1);
+        this.markupRequestPage = null;
+        return;
       case "pdfSaveResult": {
         const resolve = this.pendingPdfSaves.get(message.requestId);
         this.pendingPdfSaves.delete(message.requestId);
@@ -498,6 +548,8 @@ export class DocumentController {
     this.annotated = null;
     this.source = null;
     const tools = this.rememberedTools();
+    this.startInMarkupWhenReady = false;
+    this.markupRequestPage = null;
     this.set({ ...INITIAL, phase: "loading", fileName: m.fileName, platform: m.platform, storageMode: m.storageMode });
     try {
       let display: string | Uint8Array = m.pdfURL;
@@ -536,6 +588,10 @@ export class DocumentController {
         warnings: parsed.warnings,
         annot: { ...DEFAULT_ANNOT, ...tools, available: this.annotated !== null, unavailableReason: this.annotated ? null : annotReason },
       });
+      if (this.startInMarkupWhenReady) {
+        this.startInMarkupWhenReady = false;
+        this.setMode("markup", 1);
+      }
     } catch (error) {
       this.set({ phase: "error", error: (error as Error).message });
       this.log("error", `could not open PDF: ${(error as Error).message}`);

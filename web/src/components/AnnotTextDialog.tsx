@@ -8,7 +8,7 @@ interface Props {
   onDelete: (() => void) | null;
 }
 
-/** Text entry for a sticky note's comment or a free-text box (Annotate mode). */
+/** Text entry for a sticky note's comment (Annotate mode). Text boxes are edited in place on the page instead. */
 export function AnnotTextDialog({ edit, onSubmit, onCancel, onDelete }: Props) {
   const [text, setText] = useState(edit.text);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
