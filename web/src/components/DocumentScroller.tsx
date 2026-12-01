@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Platform } from "../bridge/protocol";
-import type { DocumentController, Mode } from "../controller/documentController";
+import type { AnnotState, DocumentController, Mode } from "../controller/documentController";
 import { ZoomController, type ScrollPosition } from "../geometry/zoom";
 import type { PdfDocumentSource } from "../pdf/pdfSource";
 import type { Scheduler } from "../sidecar/sceneStore";
@@ -32,6 +32,7 @@ interface Props {
   navigateTo: { page: number; nonce: number } | null;
   onCurrentPageChange: (page: number) => void;
   equations: EquationRenderer;
+  annot: AnnotState;
 }
 
 interface GestureEventLike extends UIEvent {
@@ -238,6 +239,7 @@ export function DocumentScroller(props: Props) {
           onLiveEditor={controller.setLiveEditor}
           onSelectedRichChange={controller.setSelectedRich}
           onEditRichRequest={controller.requestRichEdit}
+          annotations={{ controller, state: props.annot }}
         />
       </div>
     </div>

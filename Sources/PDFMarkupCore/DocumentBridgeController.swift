@@ -32,6 +32,8 @@ public final class DocumentBridgeController {
     /// Called on main for exports, logs and storage-mode changes; set by the app shell.
     public var onExportReady: ((String, Data) -> Void)?
     public var onExportFailed: ((String) -> Void)?
+    /// The annotated PDF was written over the original; the shell serves these bytes from now on.
+    public var onPDFSaved: ((Data) -> Void)?
     public var onLog: ((BridgeLogLevel, String) -> Void)?
     public var onStorageModeChange: ((StorageMode) -> Void)?
     /// Something the user should know but that does not stop work (e.g. markup recovered from an
@@ -125,10 +127,11 @@ public final class DocumentBridgeController {
                 if opened.recoveredFromEarlierPDFVersion {
                     self.onNotice?("This PDF changed since it was last marked up. The markup saved for the earlier version was loaded; check that it still lines up.")
                 }
+                let current = await session.currentDocument
                 self.transport.send(.openDocument(
                     pdfURL: self.pdfURLForWeb,
-                    fileName: session.document.fileName,
-                    sha256: session.document.sha256,
+                    fileName: current.fileName,
+                    sha256: current.sha256,
                     sidecarJSON: opened.sidecarJSON,
                     platform: self.platform,
                     storageMode: opened.storageMode
@@ -140,6 +143,17 @@ public final class DocumentBridgeController {
                 guard let self else { return }
                 self.applyStorageMode(outcome.storageMode)
                 self.transport.send(.saveResult(requestId: requestId, ok: outcome.ok, storageMode: outcome.storageMode, error: outcome.error))
+            }
+        case let .savePdf(requestId, pdfBase64):
+            guard let data = Data(base64Encoded: pdfBase64) else {
+                transport.send(.pdfSaveResult(requestId: requestId, ok: false, error: "the annotated PDF was not valid base64"))
+                return
+            }
+            runInOrder { [weak self] session in
+                let outcome = await session.savePDF(data)
+                guard let self else { return }
+                if outcome.ok { self.onPDFSaved?(data) } else { self.onLog?(.error, "PDF save failed: \(outcome.error ?? "unknown")") }
+                self.transport.send(.pdfSaveResult(requestId: requestId, ok: outcome.ok, error: outcome.error))
             }
         case let .dirtyChanged(dirty):
             webHasDirtyPages = dirty

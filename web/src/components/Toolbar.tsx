@@ -9,6 +9,9 @@ interface Props {
   pageCount: number;
   exporting: boolean;
   onToggleMode: () => void;
+  /** Annotate mode (native PDF annotations). `annotateDisabledReason` non-null → button disabled. */
+  onToggleAnnotate: () => void;
+  annotateDisabledReason: string | null;
   onGoTo: (page: number) => void;
   onZoom: (kind: "in" | "out" | "fit") => void;
   onExport: () => void;
@@ -90,6 +93,17 @@ export function Toolbar(p: Props) {
       )}
       <button
         type="button"
+        className={p.mode === "annotate" ? "active" : ""}
+        onClick={p.onToggleAnnotate}
+        disabled={p.annotateDisabledReason !== null}
+        aria-pressed={p.mode === "annotate"}
+        title={p.annotateDisabledReason ?? "Highlight, underline, strike, pen, notes and text boxes saved into the PDF itself"}
+      >
+        {p.mode === "annotate" ? "Done" : "Annotate"}
+      </button>
+      <button
+        type="button"
+        title="Excalidraw markup, saved in a sidecar next to the PDF"
         className={p.mode === "markup" ? "active" : ""}
         onClick={p.onToggleMode}
         disabled={p.readOnly}

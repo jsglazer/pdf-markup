@@ -6,7 +6,8 @@ import Foundation
 /// PDF bytes never travel native → web through this protocol: `openDocument` carries a
 /// `pdfmarkup://` URL that the app's `WKURLSchemeHandler` serves.
 public enum BridgeProtocol {
-    public static let version = 1
+    /// v2 (Update002): `savePdf` / `pdfSaveResult` for native annotations written into the PDF.
+    public static let version = 2
     /// Name of the WKScriptMessageHandler the web core posts to.
     public static let handlerName = "pdfMarkupBridge"
     /// JavaScript entry point the native side calls with one JSON string argument.
@@ -44,6 +45,8 @@ public enum NativeToWebMessage: Equatable, Sendable {
     case flushRequest(requestId: String, reason: FlushReason)
     case reloadScene(sidecarJSON: String)
     case requestExport
+    /// Answer to `savePdf`.
+    case pdfSaveResult(requestId: String, ok: Bool, error: String?)
 }
 
 // MARK: - Web → Native
@@ -56,6 +59,8 @@ public enum WebToNativeMessage: Equatable, Sendable {
     /// Web → native only: the flattened export. (Native → web PDF bytes use the scheme handler.)
     case exportReady(fileName: String, pdfBase64: String)
     case exportFailed(message: String)
+    /// Native annotations: the whole annotated PDF, written in place over the original file.
+    case savePdf(requestId: String, pdfBase64: String)
     case log(level: BridgeLogLevel, message: String)
 }
 
@@ -97,6 +102,12 @@ extension NativeToWebMessage: Codable {
             self = try .reloadScene(sidecarJSON: c.decode(String.self, forKey: .sidecarJSON))
         case "requestExport":
             self = .requestExport
+        case "pdfSaveResult":
+            self = try .pdfSaveResult(
+                requestId: c.decode(String.self, forKey: .requestId),
+                ok: c.decode(Bool.self, forKey: .ok),
+                error: c.decodeNullable(String.self, forKey: .error)
+            )
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown message type \(type)")
         }
@@ -128,6 +139,11 @@ extension NativeToWebMessage: Codable {
             try c.encode(sidecarJSON, forKey: .sidecarJSON)
         case .requestExport:
             try c.encode("requestExport", forKey: .type)
+        case let .pdfSaveResult(requestId, ok, error):
+            try c.encode("pdfSaveResult", forKey: .type)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encode(ok, forKey: .ok)
+            try c.encode(error, forKey: .error)
         }
     }
 }
@@ -153,6 +169,8 @@ extension WebToNativeMessage: Codable {
             self = try .exportReady(fileName: c.decode(String.self, forKey: .fileName), pdfBase64: c.decode(String.self, forKey: .pdfBase64))
         case "exportFailed":
             self = try .exportFailed(message: c.decode(String.self, forKey: .message))
+        case "savePdf":
+            self = try .savePdf(requestId: c.decode(String.self, forKey: .requestId), pdfBase64: c.decode(String.self, forKey: .pdfBase64))
         case "log":
             self = try .log(level: c.decode(BridgeLogLevel.self, forKey: .level), message: c.decode(String.self, forKey: .message))
         default:
@@ -184,6 +202,10 @@ extension WebToNativeMessage: Codable {
         case let .exportFailed(message):
             try c.encode("exportFailed", forKey: .type)
             try c.encode(message, forKey: .message)
+        case let .savePdf(requestId, pdfBase64):
+            try c.encode("savePdf", forKey: .type)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encode(pdfBase64, forKey: .pdfBase64)
         case let .log(level, message):
             try c.encode("log", forKey: .type)
             try c.encode(level, forKey: .level)

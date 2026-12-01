@@ -68,16 +68,22 @@ final class DocumentModel {
                 nil
             }
             let initialMode: StorageMode = primary == nil ? .fallback : .sibling
-            let session = DocumentSession(document: document, primary: primary, fallback: environment.fallbackStore, ring: environment.ring)
+            // Native annotations are written into the PDF itself, under the PDF's own security scope and
+            // that of the granted root covering it (if any).
+            var scopes = [pdfURL]
+            if case let .sibling(root) = plan { scopes.append(root) }
+            let pdfFile = CoordinatedPDFFile(url: pdfURL, scopes: scopes, io: environment.io)
+            let session = DocumentSession(document: document, primary: primary, fallback: environment.fallbackStore, ring: environment.ring, pdfFile: pdfFile)
             storageMode = initialMode
 
             let webView = MarkupWebViewFactory.make(
                 schemeHandler: schemeHandler, transport: transport, navigationDelegate: navigationDelegate, profileCSS: profileCSS
             )
+            let pdfURLForWeb = schemeHandler.register(pdf: loaded.data)
             let controller = DocumentBridgeController(
                 session: session,
                 transport: transport,
-                pdfURLForWeb: schemeHandler.register(pdf: loaded.data),
+                pdfURLForWeb: pdfURLForWeb,
                 platform: Self.platform,
                 initialStorageMode: initialMode
             )
@@ -85,6 +91,7 @@ final class DocumentModel {
             controller.onExportReady = { [weak self] name, bytes in self?.exportReady(fileName: name, bytes: bytes) }
             controller.onExportFailed = { [weak self] message in self?.alertMessage = "Export failed: \(message)" }
             controller.onNotice = { [weak self] message in self?.alertMessage = message }
+            controller.onPDFSaved = { [weak self] bytes in self?.schemeHandler.replace(pdfAt: pdfURLForWeb, with: bytes) }
             controller.onFatalError = { [weak self] message in self?.phase = .failed(message) }
             controller.onLog = { level, message in
                 switch level {

@@ -1,7 +1,27 @@
+import { AnnotationStore } from "../annotations/annotationStore";
+import {
+  FREETEXT_SIZES,
+  freeTextRect,
+  INK_WIDTHS,
+  inkBounds,
+  isTextMarkup,
+  NOTE_SIZE,
+  PALETTE,
+  boundsOfQuads,
+  sameColor,
+  simplifyPath,
+  textLines,
+  type Annot,
+  type AnnotKind,
+  type Quad,
+  type RGB,
+  type TextMarkupKind,
+} from "../annotations/model";
+import type { AnnotatedPdf } from "../annotations/pdfAnnotations";
 import { BRIDGE_PROTOCOL_VERSION, type NativeToWebMessage, type Platform, type StorageMode } from "../bridge/protocol";
 import type { BridgeTransport } from "../bridge/transport";
 import { bytesToBase64, flattenPdf, markedFileName, type RasterizePage } from "../export/flatten";
-import type { Size } from "../geometry/coords";
+import type { Point, Size } from "../geometry/coords";
 import type { OpenPdf, PdfDocumentSource } from "../pdf/pdfSource";
 import { parseSidecar, type SidecarElement, type SidecarPdfInfo } from "../sidecar/schema";
 import { SceneStore, type FlushTrigger, type Scheduler } from "../sidecar/sceneStore";
@@ -21,7 +41,59 @@ export interface SelectedRich {
   source: string;
 }
 
-export type Mode = "reading" | "markup";
+/** reading; markup = Excalidraw (sidecar); annotate = native PDF annotations written into the file. */
+export type Mode = "reading" | "markup" | "annotate";
+
+export type AnnotTool = "select" | AnnotKind;
+
+/** The note / free-text dialog: a new one at `at`, or editing annotation `id`. */
+export interface AnnotTextEdit {
+  kind: "note" | "freetext";
+  page: number;
+  at: Point;
+  id: string | null;
+  text: string;
+}
+
+export interface AnnotState {
+  /** False when the PDF cannot take annotations (encrypted, or pdf-lib cannot parse it). */
+  available: boolean;
+  unavailableReason: string | null;
+  tool: AnnotTool;
+  colors: Record<AnnotKind, RGB>;
+  inkWidth: number;
+  textSize: number;
+  selectedId: string | null;
+  /** Bumped on every model change so page layers re-render. */
+  revision: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** Last save error, shown in a banner until a save succeeds. */
+  saveError: string | null;
+  textEdit: AnnotTextEdit | null;
+}
+
+const DEFAULT_ANNOT: AnnotState = {
+  available: false,
+  unavailableReason: null,
+  tool: "highlight",
+  colors: {
+    highlight: PALETTE[0]!.color,
+    underline: PALETTE[4]!.color,
+    strikeout: PALETTE[4]!.color,
+    note: PALETTE[0]!.color,
+    ink: PALETTE[4]!.color,
+    freetext: PALETTE[5]!.color,
+  },
+  inkWidth: INK_WIDTHS[1],
+  textSize: FREETEXT_SIZES[1],
+  selectedId: null,
+  revision: 0,
+  canUndo: false,
+  canRedo: false,
+  saveError: null,
+  textEdit: null,
+};
 
 export interface ControllerState {
   phase: "waiting" | "loading" | "ready" | "error";
@@ -44,6 +116,8 @@ export interface ControllerState {
   canInsertRich: boolean;
   /** Incremented when the user double-clicks (or presses Enter on) the selected equation / note. */
   richEditRequest: number;
+  /** Native PDF annotations (Annotate mode). */
+  annot: AnnotState;
 }
 
 export interface ControllerDeps {
@@ -51,6 +125,11 @@ export interface ControllerDeps {
   openPdf: OpenPdf;
   rasterize: RasterizePage;
   scheduler: Scheduler;
+  /**
+   * Native annotations: fetches the PDF bytes and parses its annotations. Absent (tests that only cover
+   * Excalidraw markup) → PDF.js loads the URL itself and Annotate mode is unavailable.
+   */
+  loadAnnotations?: (pdfURL: string) => Promise<{ bytes: Uint8Array; annotated: AnnotatedPdf | null; reason: string | null }>;
 }
 
 const INITIAL: ControllerState = {
@@ -69,6 +148,7 @@ const INITIAL: ControllerState = {
   selectedRich: null,
   canInsertRich: false,
   richEditRequest: 0,
+  annot: DEFAULT_ANNOT,
 };
 
 /**
@@ -85,6 +165,11 @@ export class DocumentController {
   private readonly pendingSaves = new Map<string, (ok: boolean) => void>();
   private unsubscribe: (() => void) | null = null;
   private liveEditor: LiveEditorHandle | null = null;
+  private annotated: AnnotatedPdf | null = null;
+  private annotStore: AnnotationStore | null = null;
+  private readonly pendingPdfSaves = new Map<string, (ok: boolean) => void>();
+  /** The ink annotation consecutive strokes join (same page, colour and width) until the tool changes. */
+  private inkGroup: string | null = null;
 
   constructor(private readonly deps: ControllerDeps) {}
 
@@ -112,6 +197,7 @@ export class DocumentController {
   dispose(): void {
     this.unsubscribe?.();
     this.store?.dispose();
+    this.annotStore?.dispose();
     this.source?.destroy();
   }
 
@@ -164,15 +250,14 @@ export class DocumentController {
 
   // ---- modes & active page (D5) -------------------------------------------------------------------
 
-  /** Enter/leave markup mode. Leaving flushes immediately (D8). */
+  /** Switch between reading, markup and annotate. Leaving an editing mode flushes immediately (D8). */
   setMode(mode: Mode, initialActivePage: number | null): void {
     if (mode === this.state.mode) return;
-    if (mode === "reading") {
-      void this.flush("modeExit");
-      this.set({ mode, activePage: null });
-    } else {
-      this.set({ mode, activePage: initialActivePage });
-    }
+    if (mode === "annotate" && !this.state.annot.available) return;
+    if (this.state.mode !== "reading") void this.flush("modeExit");
+    this.inkGroup = null;
+    const annot = { ...this.state.annot, selectedId: null, textEdit: null };
+    this.set({ mode, activePage: mode === "markup" ? initialActivePage : null, annot });
   }
 
   /** Moves the single live instance to `page`, flushing the page it leaves first (D5, D8). */
@@ -183,9 +268,189 @@ export class DocumentController {
     this.set({ activePage: page });
   }
 
-  flush(trigger: FlushTrigger): Promise<boolean> {
-    return this.store ? this.store.flush(trigger) : Promise.resolve(false);
+  /** Saves both the Excalidraw sidecar and the PDF's annotations; true when either wrote something. */
+  async flush(trigger: FlushTrigger): Promise<boolean> {
+    const [scene, annots] = await Promise.all([
+      this.store ? this.store.flush(trigger) : Promise.resolve(false),
+      this.annotStore ? this.annotStore.flush(trigger) : Promise.resolve(false),
+    ]);
+    return scene || annots;
   }
+
+  // ---- native annotations (Update002) -------------------------------------------------------------
+
+  annotationsFor(page: number): Annot[] {
+    return this.annotStore?.forPage(page) ?? [];
+  }
+
+  annotation(id: string): Annot | undefined {
+    return this.annotStore?.get(id);
+  }
+
+  private patchAnnot(patch: Partial<AnnotState>): void {
+    this.set({ annot: { ...this.state.annot, ...patch } });
+  }
+
+  private syncAnnot(): void {
+    const s = this.annotStore;
+    if (!s) return;
+    const selectedId = this.state.annot.selectedId && s.get(this.state.annot.selectedId) ? this.state.annot.selectedId : null;
+    this.patchAnnot({ revision: s.revision, canUndo: s.canUndo, canRedo: s.canRedo, selectedId });
+  }
+
+  setAnnotTool = (tool: AnnotTool): void => {
+    this.inkGroup = null;
+    this.patchAnnot({ tool, selectedId: tool === "select" ? this.state.annot.selectedId : null });
+  };
+
+  /** Sets the colour for the current tool, and recolours the selected annotation. */
+  setAnnotColor = (color: RGB): void => {
+    this.inkGroup = null;
+    const { tool, selectedId, colors } = this.state.annot;
+    const selected = selectedId ? this.annotStore?.get(selectedId) : undefined;
+    const kind: AnnotKind | null = selected ? selected.kind : tool === "select" ? null : tool;
+    if (selected && !sameColor(selected.color, color)) this.annotStore?.update(selected.id, { color });
+    if (kind) this.patchAnnot({ colors: { ...colors, [kind]: color } });
+  };
+
+  setInkWidth = (width: number): void => {
+    this.inkGroup = null;
+    const sel = this.selectedAnnot();
+    if (sel?.kind === "ink" && sel.paths) {
+      this.annotStore?.update(sel.id, { strokeWidth: width, rect: inkBounds(sel.paths, width) });
+    }
+    this.patchAnnot({ inkWidth: width });
+  };
+
+  setTextSize = (size: number): void => {
+    const sel = this.selectedAnnot();
+    if (sel?.kind === "freetext" && this.annotated) {
+      const rect = freeTextRect({ x: sel.rect.x, y: sel.rect.y }, textLines(sel.contents), size, this.annotated.measure);
+      this.annotStore?.update(sel.id, { fontSize: size, rect });
+    }
+    this.patchAnnot({ textSize: size });
+  };
+
+  selectAnnot = (id: string | null): void => {
+    if (id === this.state.annot.selectedId) return;
+    this.inkGroup = null;
+    // The width / size pickers show the selected annotation's own value.
+    const a = id ? this.annotStore?.get(id) : undefined;
+    this.patchAnnot({
+      selectedId: id,
+      ...(a?.kind === "ink" && a.strokeWidth ? { inkWidth: a.strokeWidth } : {}),
+      ...(a?.kind === "freetext" && a.fontSize ? { textSize: a.fontSize } : {}),
+    });
+  };
+
+  selectedAnnot(): Annot | undefined {
+    const id = this.state.annot.selectedId;
+    return id ? this.annotStore?.get(id) : undefined;
+  }
+
+  deleteSelectedAnnot = (): void => {
+    const id = this.state.annot.selectedId;
+    if (!id) return;
+    this.annotStore?.remove(id);
+    this.patchAnnot({ selectedId: null });
+  };
+
+  undoAnnot = (): void => {
+    this.inkGroup = null;
+    this.annotStore?.undo();
+  };
+
+  redoAnnot = (): void => {
+    this.inkGroup = null;
+    this.annotStore?.redo();
+  };
+
+  addTextMarkup(page: number, kind: TextMarkupKind, quads: readonly Quad[]): void {
+    if (!this.annotated || !this.annotStore || quads.length === 0) return;
+    this.annotStore.add({
+      id: this.annotated.newId(),
+      page,
+      kind,
+      color: this.state.annot.colors[kind],
+      opacity: 1,
+      rect: boundsOfQuads(quads),
+      quads,
+      contents: "",
+    });
+  }
+
+  /** One pen stroke. Consecutive strokes with the same page, colour and width join one Ink annotation. */
+  addInkStroke(page: number, rawPath: readonly Point[]): void {
+    if (!this.annotated || !this.annotStore || rawPath.length === 0) return;
+    const path = simplifyPath(rawPath);
+    const { colors, inkWidth } = this.state.annot;
+    const color = colors.ink;
+    const group = this.inkGroup ? this.annotStore.get(this.inkGroup) : undefined;
+    if (group && group.page === page && sameColor(group.color, color) && group.strokeWidth === inkWidth) {
+      const paths = [...(group.paths ?? []), path];
+      this.annotStore.update(group.id, { paths, rect: inkBounds(paths, inkWidth) });
+      return;
+    }
+    const id = this.annotated.newId();
+    this.annotStore.add({ id, page, kind: "ink", color, opacity: 1, rect: inkBounds([path], inkWidth), paths: [path], strokeWidth: inkWidth, contents: "" });
+    this.inkGroup = id;
+  }
+
+  /** Moves a note, free text or ink annotation by (dx, dy) displayed points. */
+  moveAnnot(id: string, dx: number, dy: number): void {
+    const a = this.annotStore?.get(id);
+    if (!a || isTextMarkup(a.kind) || (dx === 0 && dy === 0)) return;
+    const rect = { ...a.rect, x: a.rect.x + dx, y: a.rect.y + dy };
+    const paths = a.paths?.map((p) => p.map((q) => ({ x: q.x + dx, y: q.y + dy })));
+    this.inkGroup = null;
+    this.annotStore?.update(id, paths ? { rect, paths } : { rect });
+  }
+
+  /** Opens the note / free-text dialog for a new annotation at `at`, or for editing `id`. */
+  beginAnnotText(kind: "note" | "freetext", page: number, at: Point, id: string | null = null): void {
+    const text = id ? (this.annotStore?.get(id)?.contents ?? "") : "";
+    this.patchAnnot({ textEdit: { kind, page, at, id, text } });
+  }
+
+  editSelectedAnnotText = (): void => {
+    const a = this.selectedAnnot();
+    if (a && (a.kind === "note" || a.kind === "freetext")) this.beginAnnotText(a.kind, a.page, { x: a.rect.x, y: a.rect.y }, a.id);
+  };
+
+  cancelAnnotText = (): void => this.patchAnnot({ textEdit: null });
+
+  /** Dialog OK: creates or updates the note / free text. Empty free text deletes it. */
+  commitAnnotText = (text: string): void => {
+    const edit = this.state.annot.textEdit;
+    const store = this.annotStore;
+    const annotated = this.annotated;
+    this.patchAnnot({ textEdit: null });
+    if (!edit || !store || !annotated) return;
+    const existing = edit.id ? store.get(edit.id) : undefined;
+    if (edit.kind === "freetext") {
+      const size = existing?.fontSize ?? this.state.annot.textSize;
+      if (!text.trim()) {
+        if (existing) store.remove(existing.id);
+        return;
+      }
+      const rect = freeTextRect(existing ? { x: existing.rect.x, y: existing.rect.y } : edit.at, textLines(text), size, annotated.measure);
+      if (existing) store.update(existing.id, { contents: text, rect });
+      else {
+        const id = annotated.newId();
+        store.add({ id, page: edit.page, kind: "freetext", color: this.state.annot.colors.freetext, opacity: 1, rect, contents: text, fontSize: size });
+        this.patchAnnot({ selectedId: id });
+      }
+      return;
+    }
+    if (existing) {
+      store.update(existing.id, { contents: text });
+      return;
+    }
+    const id = annotated.newId();
+    const rect = { x: edit.at.x - NOTE_SIZE / 2, y: edit.at.y - NOTE_SIZE / 2, width: NOTE_SIZE, height: NOTE_SIZE };
+    store.add({ id, page: edit.page, kind: "note", color: this.state.annot.colors.note, opacity: 1, rect, contents: text });
+    this.patchAnnot({ selectedId: id });
+  };
 
   // ---- bridge -------------------------------------------------------------------------------------
 
@@ -213,18 +478,50 @@ export class DocumentController {
       case "requestExport":
         await this.exportFlattened();
         return;
+      case "pdfSaveResult": {
+        const resolve = this.pendingPdfSaves.get(message.requestId);
+        this.pendingPdfSaves.delete(message.requestId);
+        if (!message.ok) this.log("error", `PDF save failed: ${message.error ?? "unknown error"}`);
+        this.patchAnnot({ saveError: message.ok ? null : (message.error ?? "unknown error") });
+        resolve?.(message.ok);
+        return;
+      }
     }
   }
 
   private async open(m: Extract<NativeToWebMessage, { type: "openDocument" }>): Promise<void> {
     this.store?.dispose();
+    this.annotStore?.dispose();
     this.source?.destroy();
     this.store = null;
+    this.annotStore = null;
+    this.annotated = null;
     this.source = null;
+    const tools = this.rememberedTools();
     this.set({ ...INITIAL, phase: "loading", fileName: m.fileName, platform: m.platform, storageMode: m.storageMode });
     try {
-      const source = await this.deps.openPdf(m.pdfURL);
+      let display: string | Uint8Array = m.pdfURL;
+      let annotReason: string | null = "Annotations are not available here.";
+      if (this.deps.loadAnnotations) {
+        try {
+          const loaded = await this.deps.loadAnnotations(m.pdfURL);
+          this.annotated = loaded.annotated;
+          annotReason = loaded.reason;
+          display = loaded.annotated ? loaded.annotated.displayBytes : loaded.bytes;
+        } catch (error) {
+          annotReason = `Could not read the PDF's annotations: ${(error as Error).message}`;
+          this.log("warn", annotReason);
+        }
+      }
+      const source = await this.deps.openPdf(display);
       this.source = source;
+      if (this.annotated && this.annotated.pageCount !== source.pageSizes.length) {
+        annotReason = "PDF.js and pdf-lib disagree about this PDF's pages, so annotations are turned off.";
+        this.annotated = null;
+      }
+      if (this.annotated) {
+        this.annotStore = new AnnotationStore(this.annotated.initial, this.persistPdf, this.deps.scheduler, () => this.syncAnnot());
+      }
       const pdf: SidecarPdfInfo = { fileName: m.fileName, pageCount: source.pageSizes.length, sha256: m.sha256 };
       this.pdfInfo = pdf;
       const parsed = parseSidecar(m.sidecarJSON, pdf);
@@ -237,6 +534,7 @@ export class DocumentController {
         pageSizes: source.pageSizes,
         readOnly: parsed.readOnly,
         warnings: parsed.warnings,
+        annot: { ...DEFAULT_ANNOT, ...tools, available: this.annotated !== null, unavailableReason: this.annotated ? null : annotReason },
       });
     } catch (error) {
       this.set({ phase: "error", error: (error as Error).message });
@@ -260,6 +558,23 @@ export class DocumentController {
     });
   };
 
+  /** Serializes the annotations into the PDF and asks the shell to write it over the original file. */
+  private readonly persistPdf = async (annots: readonly Annot[]): Promise<boolean> => {
+    if (!this.annotated) return false;
+    const bytes = await this.annotated.save(annots);
+    const requestId = `pdf-${this.nextRequest++}`;
+    return new Promise<boolean>((resolve) => {
+      this.pendingPdfSaves.set(requestId, resolve);
+      this.deps.transport.send({ type: "savePdf", requestId, pdfBase64: bytesToBase64(bytes) });
+    });
+  };
+
+  /** Tool colours / sizes carried over from the previous document in this web view. */
+  private rememberedTools(): Partial<AnnotState> {
+    const { tool, colors, inkWidth, textSize } = this.state.annot;
+    return { tool, colors, inkWidth, textSize };
+  }
+
   // ---- export (D9) --------------------------------------------------------------------------------
 
   async exportFlattened(): Promise<void> {
@@ -267,7 +582,8 @@ export class DocumentController {
     this.set({ exporting: true });
     try {
       await this.flush("manual");
-      const original = await this.source.getData();
+      // With native annotations the display copy has them stripped: export the real file instead.
+      const original = this.annotated && this.annotStore ? await this.annotated.save(this.annotStore.all) : await this.source.getData();
       const pages = new Map<number, readonly SidecarElement[]>();
       for (let p = 1; p <= this.state.pageSizes.length; p++) {
         const els = this.store.elements(p);

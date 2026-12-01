@@ -10,9 +10,9 @@ function localAsset(path: string): string {
   return new URL(path, document.baseURI).href;
 }
 
-export const openPdfWithPdfjs: OpenPdf = async (url) => {
+export const openPdfWithPdfjs: OpenPdf = async (input) => {
   const task = pdfjs.getDocument({
-    url,
+    ...(typeof input === "string" ? { url: input } : { data: input }),
     cMapUrl: localAsset("./pdfjs/cmaps/"),
     cMapPacked: true,
     standardFontDataUrl: localAsset("./pdfjs/standard_fonts/"),
@@ -55,6 +55,14 @@ class PdfjsDocumentSource implements PdfDocumentSource {
             page.cleanup();
           },
         };
+      },
+      renderTextLayer(container) {
+        const layer = new pdfjs.TextLayer({
+          textContentSource: page.streamTextContent(),
+          container,
+          viewport: page.getViewport({ scale: 1 }),
+        });
+        return { promise: layer.render().then(() => undefined), cancel: () => layer.cancel() };
       },
     };
   }

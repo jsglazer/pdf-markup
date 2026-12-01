@@ -3,6 +3,7 @@
 import "@excalidraw/excalidraw/index.css";
 import "./styles.css";
 import { createRoot } from "react-dom/client";
+import { loadAnnotatedPdf } from "./annotations/loader";
 import { createMemoryTransportPair, WebKitTransport, type BridgeTransport } from "./bridge/transport";
 import { App } from "./components/App";
 import { DocumentController } from "./controller/documentController";
@@ -32,6 +33,7 @@ const controller = new DocumentController({
   openPdf: openPdfWithPdfjs,
   rasterize: makeExcalidrawRasterizer(equations),
   scheduler: browserScheduler,
+  loadAnnotations: loadAnnotatedPdf,
 });
 
 const rootEl = document.getElementById("root");

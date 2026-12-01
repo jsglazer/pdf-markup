@@ -9,6 +9,12 @@ export interface PageRenderTask {
 export interface PdfPageHandle {
   /** Renders at `renderScale` device pixels per page point into `canvas` (already sized by the caller). */
   render(canvas: HTMLCanvasElement, renderScale: number): PageRenderTask;
+  /**
+   * Lays out the page's invisible, selectable text runs in `container` (PDF.js TextLayer), positioned in
+   * percentages so the container's `--total-scale-factor` (the zoom) scales them. Optional: test fakes
+   * have no text.
+   */
+  renderTextLayer?(container: HTMLElement): PageRenderTask;
 }
 
 /**
@@ -24,4 +30,5 @@ export interface PdfDocumentSource {
   destroy(): void;
 }
 
-export type OpenPdf = (url: string) => Promise<PdfDocumentSource>;
+/** Opens a PDF from a URL (PDF.js fetches it) or from bytes already in memory (ownership passes to PDF.js). */
+export type OpenPdf = (input: string | Uint8Array) => Promise<PdfDocumentSource>;

@@ -30,6 +30,14 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
         return "\(Self.scheme)://\(Self.host)\(Self.documentPrefix)\(token).pdf"
     }
 
+    /// Replaces the bytes served at `url` (from `register`): after annotations are written into the PDF,
+    /// a page reload (e.g. WebKit killed the content process) must load the annotated file, not the
+    /// bytes from when it was opened.
+    func replace(pdfAt url: String, with pdf: Data) {
+        guard let token = url.split(separator: "/").last.map({ String($0.dropLast(".pdf".count)) }), documents[token] != nil else { return }
+        documents[token] = pdf
+    }
+
     func unregisterAll() {
         documents.removeAll()
     }

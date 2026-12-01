@@ -1,7 +1,8 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { LiveMarkupLayer } from "../excalidraw/adapter";
 import type { EquationRenderer } from "../equations/equation";
-import type { LiveEditorHandle, SelectedRich } from "../controller/documentController";
+import type { AnnotState, DocumentController, LiveEditorHandle, SelectedRich } from "../controller/documentController";
+import { AnnotationLayer } from "./AnnotationLayer";
 import type { PdfDocumentSource } from "../pdf/pdfSource";
 import type { SidecarElement } from "../sidecar/schema";
 import type { DocumentLayout } from "../virtualization/layout";
@@ -40,6 +41,8 @@ export interface DocumentViewProps {
   onLiveEditor?: (handle: LiveEditorHandle | null) => void;
   onSelectedRichChange?: (selection: SelectedRich | null) => void;
   onEditRichRequest?: () => void;
+  /** Native PDF annotations; absent in tests that only cover Excalidraw markup. */
+  annotations?: { controller: DocumentController; state: AnnotState };
 }
 
 export function DocumentView(props: DocumentViewProps) {
@@ -79,6 +82,17 @@ export function DocumentView(props: DocumentViewProps) {
               zoom={zoom}
               devicePixelRatio={props.devicePixelRatio}
             />
+            {props.annotations && (
+              <AnnotationLayer
+                controller={props.annotations.controller}
+                source={props.source}
+                page={slot.page}
+                sizePt={sizePt}
+                zoom={zoom}
+                mode={mode}
+                annot={props.annotations.state}
+              />
+            )}
             {isLive ? (
               <LiveMarkupLayer
                 key={`live-${slot.page}-${props.sceneEpoch}`}

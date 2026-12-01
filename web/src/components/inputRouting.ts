@@ -8,13 +8,15 @@ import type { Mode } from "../controller/documentController";
  *   they pan the document scroller, and two-finger pinch zooms through the ZoomController.
  * - macOS markup mode: mouse/trackpad draws; scroll wheel scrolls the document; ctrl+wheel (trackpad
  *   pinch) zooms through the ZoomController.
+ * - iPad annotate mode: the same split — Apple Pencil annotates, fingers scroll and pinch.
  * - Excalidraw never receives wheel or gesture events, so it can never pan or zoom on its own.
  */
 
 export type PointerRoute = "excalidraw" | "documentPan" | "native";
 
 export function routePointer(pointerType: string, platform: Platform, mode: Mode): PointerRoute {
-  if (mode !== "markup") return "native";
+  if (mode === "reading") return "native";
+  // Annotate mode follows the same rule as markup: pencil / mouse annotate, fingers scroll on iPad.
   if (pointerType === "touch") return platform === "macos" ? "native" : "documentPan";
   return "excalidraw";
 }

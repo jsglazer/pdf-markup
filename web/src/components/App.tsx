@@ -5,6 +5,8 @@ import { DocumentScroller } from "./DocumentScroller";
 import { PreviewCache, type PreviewRenderer } from "./previewCache";
 import { Toolbar } from "./Toolbar";
 import { RichDialog } from "./RichDialog";
+import { AnnotationToolbar } from "./AnnotationToolbar";
+import { AnnotTextDialog } from "./AnnotTextDialog";
 import { DEFAULT_TEXT_SIZE } from "../../build/vendorPatches";
 import type { RichKind } from "../controller/documentController";
 import type { EquationRenderer } from "../equations/equation";
@@ -47,6 +49,32 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         : { kind, source: "", editId: null },
     );
 
+  // Annotate-mode keys: ⌫ deletes the selection, ⌘Z / ⇧⌘Z undo / redo, Esc deselects.
+  const { mode } = state;
+  const textEditOpen = state.annot.textEdit !== null;
+  useEffect(() => {
+    if (mode !== "annotate" || textEditOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+      const cmd = e.metaKey || e.ctrlKey;
+      if (cmd && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) controller.redoAnnot();
+        else controller.undoAnnot();
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        controller.deleteSelectedAnnot();
+      } else if (e.key === "Escape") {
+        controller.selectAnnot(null);
+      } else if (e.key === "Enter") {
+        controller.editSelectedAnnotText();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mode, textEditOpen, controller]);
+
   const goTo = useCallback(
     (page: number) => {
       const clamped = Math.min(Math.max(1, Math.round(page)), state.pageSizes.length || 1);
@@ -72,6 +100,8 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         onToggleMode={() =>
           controller.setMode(state.mode === "markup" ? "reading" : "markup", state.mode === "markup" ? null : currentPage)
         }
+        onToggleAnnotate={() => controller.setMode(state.mode === "annotate" ? "reading" : "annotate", null)}
+        annotateDisabledReason={state.annot.available ? null : (state.annot.unavailableReason ?? "Annotations are not available for this PDF.")}
         onGoTo={goTo}
         onZoom={(kind) => setZoomCommand((prev) => ({ kind, nonce: (prev?.nonce ?? 0) + 1 }))}
         onExport={() => void controller.exportFlattened()}
@@ -82,6 +112,39 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         }
         onRich={openRich}
       />
+      {state.mode === "annotate" && (
+        <AnnotationToolbar
+          annot={state.annot}
+          selectedKind={state.annot.selectedId ? (controller.annotation(state.annot.selectedId)?.kind ?? null) : null}
+          onTool={controller.setAnnotTool}
+          onColor={controller.setAnnotColor}
+          onInkWidth={controller.setInkWidth}
+          onTextSize={controller.setTextSize}
+          onUndo={controller.undoAnnot}
+          onRedo={controller.redoAnnot}
+          onDelete={controller.deleteSelectedAnnot}
+          onEditText={controller.editSelectedAnnotText}
+        />
+      )}
+      {state.annot.textEdit && (
+        <AnnotTextDialog
+          key={`${state.annot.textEdit.id ?? "new"}-${state.annot.textEdit.page}-${state.annot.textEdit.at.x}-${state.annot.textEdit.at.y}`}
+          edit={state.annot.textEdit}
+          onSubmit={controller.commitAnnotText}
+          onCancel={controller.cancelAnnotText}
+          onDelete={
+            state.annot.textEdit.id
+              ? () => {
+                  controller.cancelAnnotText();
+                  controller.deleteSelectedAnnot();
+                }
+              : null
+          }
+        />
+      )}
+      {state.annot.saveError && (
+        <div className="banner">Annotations could not be saved into the PDF: {state.annot.saveError}</div>
+      )}
       {richDialog && (
         <RichDialog
           kind={richDialog.kind}
@@ -113,6 +176,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         navigateTo={navigateTo}
         onCurrentPageChange={setCurrentPage}
         equations={equations}
+        annot={state.annot}
       />
     </div>
   );

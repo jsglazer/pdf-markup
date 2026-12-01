@@ -39,13 +39,13 @@ struct BridgeControllerTests {
     }
 
     @Test func readyOpensTheDocumentWithASchemeURLNotBytes() async throws {
-        try transport.receiveFromWeb(json: #"{"type":"ready","protocolVersion":1}"#)
+        try transport.receiveFromWeb(json: #"{"type":"ready","protocolVersion":2}"#)
         await controller.drainIO()
         #expect(transport.sent == [.openDocument(pdfURL: "pdfmarkup://app/__document__/t.pdf", fileName: "deck.pdf", sha256: "s1", sidecarJSON: nil, platform: .ios, storageMode: .sibling)])
     }
 
     @Test func saveSceneIsWrittenAndAcknowledged() async throws {
-        transport.receiveFromWeb(.ready(protocolVersion: 1))
+        transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         try transport.receiveFromWeb(json: #"{"type":"saveScene","requestId":"save-1","sidecarJSON":"{\"schemaVersion\":1}"}"#)
         await controller.drainIO()
         #expect(transport.sent.last == .saveResult(requestId: "save-1", ok: true, storageMode: .sibling, error: nil))
@@ -53,7 +53,7 @@ struct BridgeControllerTests {
     }
 
     @Test func backgroundFlushWaitsForTheWebCore() async throws {
-        transport.receiveFromWeb(.ready(protocolVersion: 1))
+        transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         await controller.drainIO()
         async let saved = controller.requestFlush(.background)
         await waitForFlushRequest()
@@ -76,7 +76,7 @@ struct BridgeControllerTests {
     }
 
     @Test func foregroundReloadsWhenCleanAndOverwritesAfterBackupWhenDirty() async throws {
-        transport.receiveFromWeb(.ready(protocolVersion: 1))
+        transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         transport.receiveFromWeb(.saveScene(requestId: "save-1", sidecarJSON: "mine"))
         await controller.drainIO()
         let sidecar = SiblingSidecarStore.sidecarURL(forPDF: pdf)

@@ -125,3 +125,29 @@ export function overlayPlacement(rect: Rect, box: PageBox, rotation: PageRotatio
   const anchor = displayedToUserSpace({ x: rect.x, y: rect.y + rect.height }, box, rotation);
   return { x: anchor.x, y: anchor.y, width: rect.width, height: rect.height, rotateDegrees: rotation };
 }
+
+/** Inverse of displayedToUserSpace: unrotated PDF user space → displayed point (top-left origin). */
+export function userSpaceToDisplayed(p: Point, box: PageBox, rotation: PageRotation): Point {
+  const { x: bx, y: by, width: W, height: H } = box;
+  switch (rotation) {
+    case 0:
+      return { x: p.x - bx, y: by + H - p.y };
+    case 90:
+      return { x: p.y - by, y: p.x - bx };
+    case 180:
+      return { x: bx + W - p.x, y: p.y - by };
+    case 270:
+      return { x: by + H - p.y, y: bx + W - p.x };
+  }
+}
+
+/**
+ * The PDF `cm` matrix [a b c d e f] that maps displayed coordinates (top-left origin, y down, rotation
+ * applied) to unrotated user space. displayedToUserSpace is affine, so three samples define it.
+ */
+export function displayedToUserMatrix(box: PageBox, rotation: PageRotation): [number, number, number, number, number, number] {
+  const o = displayedToUserSpace({ x: 0, y: 0 }, box, rotation);
+  const ex = displayedToUserSpace({ x: 1, y: 0 }, box, rotation);
+  const ey = displayedToUserSpace({ x: 0, y: 1 }, box, rotation);
+  return [ex.x - o.x, ex.y - o.y, ey.x - o.x, ey.y - o.y, o.x, o.y];
+}

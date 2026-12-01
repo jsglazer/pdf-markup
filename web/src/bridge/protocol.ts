@@ -9,7 +9,7 @@
  * pdfmarkup:// URL that the native WKURLSchemeHandler serves.
  */
 
-export const BRIDGE_PROTOCOL_VERSION = 1;
+export const BRIDGE_PROTOCOL_VERSION = 2;
 
 export type StorageMode = "sibling" | "fallback";
 export type Platform = "ios" | "macos" | "browser";
@@ -53,12 +53,21 @@ export interface RequestExportMessage {
   type: "requestExport";
 }
 
+/** Answer to savePdf: the coordinated write of the annotated PDF over the original file. */
+export interface PdfSaveResultMessage {
+  type: "pdfSaveResult";
+  requestId: string;
+  ok: boolean;
+  error: string | null;
+}
+
 export type NativeToWebMessage =
   | OpenDocumentMessage
   | SaveResultMessage
   | FlushRequestMessage
   | ReloadSceneMessage
-  | RequestExportMessage;
+  | RequestExportMessage
+  | PdfSaveResultMessage;
 
 // ---- Web → Native -------------------------------------------------------------------------------
 
@@ -97,6 +106,13 @@ export interface ExportFailedMessage {
   message: string;
 }
 
+/** Native annotations (Update002): the whole annotated PDF, to be written in place over the original. */
+export interface SavePdfMessage {
+  type: "savePdf";
+  requestId: string;
+  pdfBase64: string;
+}
+
 export interface LogMessage {
   type: "log";
   level: LogLevel;
@@ -110,6 +126,7 @@ export type WebToNativeMessage =
   | FlushCompleteMessage
   | ExportReadyMessage
   | ExportFailedMessage
+  | SavePdfMessage
   | LogMessage;
 
 // ---- Validation ---------------------------------------------------------------------------------
@@ -169,6 +186,11 @@ export function decodeNativeMessage(raw: unknown): NativeToWebMessage {
       break;
     case "requestExport":
       return { type: "requestExport" };
+    case "pdfSaveResult":
+      if (isStr(m.requestId) && typeof m.ok === "boolean" && isStrOrNull(m.error)) {
+        return { type: "pdfSaveResult", requestId: m.requestId, ok: m.ok, error: m.error };
+      }
+      break;
     default:
       throw new BridgeDecodeError(`unknown message type: ${m.type}`);
   }
@@ -204,6 +226,9 @@ export function decodeWebMessage(raw: unknown): WebToNativeMessage {
       break;
     case "exportFailed":
       if (isStr(m.message)) return { type: "exportFailed", message: m.message };
+      break;
+    case "savePdf":
+      if (isStr(m.requestId) && isStr(m.pdfBase64)) return { type: "savePdf", requestId: m.requestId, pdfBase64: m.pdfBase64 };
       break;
     case "log":
       if ((m.level === "info" || m.level === "warn" || m.level === "error") && isStr(m.message)) {

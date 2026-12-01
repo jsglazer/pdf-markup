@@ -59,7 +59,7 @@ struct ControllerFixture {
 struct FlushLifecycleTests {
     @Test func aFlushTheWebNeverAnswersTimesOut() async throws {
         let fixture = try ControllerFixture(flushTimeout: .milliseconds(50))
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         let started = ContinuousClock.now
         #expect(await fixture.controller.requestFlush(.background) == false)
         #expect(ContinuousClock.now - started < .seconds(5))
@@ -68,7 +68,7 @@ struct FlushLifecycleTests {
 
     @Test func aFailedSendReleasesTheFlushImmediately() async throws {
         let fixture = try ControllerFixture(flushTimeout: .seconds(60))
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         fixture.transport.failSends = true
         let started = ContinuousClock.now
         #expect(await fixture.controller.requestFlush(.close) == false)
@@ -78,12 +78,14 @@ struct FlushLifecycleTests {
 
     @Test func closeFinishesAndSnapshotsEvenWhenThePageIsDead() async throws {
         let fixture = try ControllerFixture(flushTimeout: .milliseconds(50))
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         fixture.transport.receiveFromWeb(.saveScene(requestId: "save-1", sidecarJSON: "final"))
         // The page dies here: the close flush is never answered.
         await fixture.controller.close()
         #expect(fixture.controller.isClosed)
         #expect(!fixture.controller.webIsReady)
+        // With a 50 ms limit, close may queue the snapshot behind the save instead of waiting (by design).
+        await fixture.controller.drainIO()
         #expect(fixture.sidecarText == "final")
         #expect(try fixture.ring.versions(for: "s1").map { String(decoding: $0, as: UTF8.self) }.last == "final")
         await fixture.controller.close() // idempotent
@@ -91,7 +93,7 @@ struct FlushLifecycleTests {
 
     @Test func concurrentClosesShareOneFlush() async throws {
         let fixture = try ControllerFixture(flushTimeout: .milliseconds(50))
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         await fixture.controller.drainIO()
         async let a: Void = fixture.controller.close()
         async let b: Void = fixture.controller.close()
@@ -103,14 +105,14 @@ struct FlushLifecycleTests {
     @Test func aReadyAfterCloseDoesNotReopen() async throws {
         let fixture = try ControllerFixture(flushTimeout: .milliseconds(20))
         await fixture.controller.close()
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         await fixture.controller.drainIO()
         #expect(fixture.openDocumentCount() == 0)
     }
 
     @Test func abandonReleasesAWaitingFlush() async throws {
         let fixture = try ControllerFixture()
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         async let saved = fixture.controller.requestFlush(.background)
         for _ in 0..<1000 { if fixture.controller.hasPendingFlushes { break }; try? await Task.sleep(for: .milliseconds(1)) }
         fixture.controller.abandonPendingFlushes()
@@ -123,7 +125,7 @@ struct FlushLifecycleTests {
 struct WebContentTerminationTests {
     @Test func terminationReleasesFlushesAndTheNextReadyReopensFromDisk() async throws {
         let fixture = try ControllerFixture()
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         fixture.transport.receiveFromWeb(.saveScene(requestId: "save-1", sidecarJSON: "kept"))
         fixture.transport.receiveFromWeb(.dirtyChanged(dirty: true))
         await fixture.controller.drainIO()
@@ -137,7 +139,7 @@ struct WebContentTerminationTests {
         #expect(await fixture.controller.requestFlush(.close) == false) // no wait on a dead page
 
         // The shell reloads the page; its ready re-opens the sidecar saved before the crash.
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         await fixture.controller.drainIO()
         #expect(fixture.openDocumentCount() == 2)
         if case let .openDocument(_, _, _, sidecarJSON, _, _) = fixture.transport.sent.last {
@@ -162,7 +164,7 @@ struct SessionIsolationTests {
     @Test func noCoordinatedFileCallRunsOnTheMainThread() async throws {
         let io = ThreadRecordingIO()
         let fixture = try ControllerFixture(flushTimeout: .milliseconds(50), io: io)
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         fixture.transport.receiveFromWeb(.saveScene(requestId: "save-1", sidecarJSON: "a"))
         await fixture.controller.drainIO()
         try Data("theirs".utf8).write(to: SiblingSidecarStore.sidecarURL(forPDF: fixture.pdf))
@@ -174,7 +176,7 @@ struct SessionIsolationTests {
 
     @Test func savesAreWrittenAndAcknowledgedInArrivalOrder() async throws {
         let fixture = try ControllerFixture()
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         for i in 1...20 { fixture.transport.receiveFromWeb(.saveScene(requestId: "save-\(i)", sidecarJSON: "v\(i)")) }
         await fixture.controller.drainIO()
         let acks: [String] = fixture.transport.sent.compactMap { if case let .saveResult(id, _, _, _) = $0 { return id } else { return nil } }
@@ -184,7 +186,7 @@ struct SessionIsolationTests {
 
     @Test func aFlushRequestNeverOvertakesTheOpenDocumentReply() async throws {
         let fixture = try ControllerFixture(flushTimeout: .milliseconds(100))
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         _ = await fixture.controller.requestFlush(.background) // no drain in between
         let kinds = fixture.transport.sent.map { message -> String in
             switch message {
@@ -444,7 +446,7 @@ struct CloseRegistryTests {
 
     @Test func quitWithADeadPageStillCompletes() async throws {
         let fixture = try ControllerFixture(flushTimeout: .milliseconds(50))
-        fixture.transport.receiveFromWeb(.ready(protocolVersion: 1))
+        fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         let registry = CloseRegistry()
         let owner = Owner()
         let controller = fixture.controller

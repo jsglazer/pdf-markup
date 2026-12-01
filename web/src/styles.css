@@ -52,7 +52,30 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 .markup-live { position: absolute; inset: 0; }
 /* D4: the drawing surface never lets the browser handle touches; fingers are forwarded to the scroller. */
 .markup-live, .markup-live canvas { touch-action: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.mode-markup .page-stack { touch-action: none; }
+.mode-markup .page-stack, .mode-annotate .page-stack { touch-action: none; }
+/* Native PDF annotations (Update002): drawn above the PDF canvas, below the Excalidraw layers. */
+.annot-layer { position: absolute; inset: 0; pointer-events: none; }
+.annot-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; filter: var(--page-filter); }
+.annot-highlight { mix-blend-mode: multiply; }
+.annot-freetext { font-family: Helvetica, Arial, sans-serif; white-space: pre; }
+.annot-selection { fill: none; stroke: var(--accent); stroke-width: 1.5px; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.annot-input { position: absolute; inset: 0; pointer-events: auto; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.annot-input.tool-highlight, .annot-input.tool-underline, .annot-input.tool-strikeout, .annot-input.tool-freetext { cursor: text; }
+.annot-input.tool-ink, .annot-input.tool-note { cursor: crosshair; }
+.annot-toolbar { border-top: 0; padding-top: 4px; padding-bottom: 4px; }
+.annot-sep { width: 8px; }
+.toolbar button.swatch { width: 22px; height: 22px; padding: 0; border-radius: 50%; background: var(--swatch); border: 2px solid var(--border); }
+.toolbar button.swatch.active { border-color: var(--fg); box-shadow: 0 0 0 2px var(--accent); }
+.toolbar button:disabled { opacity: 0.45; }
+.annot-text-input { font: 15px var(--ui-font); min-height: 90px; }
+/* PDF.js text layer (from pdfjs-dist/web/pdf_viewer.css, trimmed): invisible text runs used only to find
+   which characters a highlight / underline / strike-out drag covers. The zoom comes in through
+   --total-scale-factor on the element. */
+.annot-layer .textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.annot-layer .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; }
+.annot-layer .textLayer > :not(.markedContent), .annot-layer .textLayer .markedContent span:not(.markedContent) { --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.annot-layer .textLayer .markedContent { display: contents; }
+.annot-layer .textLayer ::selection { background: transparent; }
 .markup-live .excalidraw { --color-surface-lowest: transparent; background: transparent; }
 .markup-live .excalidraw .default-sidebar-trigger, .markup-live .excalidraw .sidebar-trigger, .markup-live .excalidraw .help-icon { display: none; }
 .harness-input { position: fixed; bottom: 8px; right: 8px; z-index: 10; }

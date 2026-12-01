@@ -63,7 +63,7 @@ describe("DocumentController over an in-memory transport (no WKWebView)", () => 
   it("sends ready, opens the document and starts in reading mode with no live page", async () => {
     const { pair, controller } = boot();
     await settle();
-    expect(pair.native.sent[0]).toEqual({ type: "ready", protocolVersion: 1 });
+    expect(pair.native.sent[0]).toEqual({ type: "ready", protocolVersion: 2 });
     const s = controller.getState();
     expect(s.phase).toBe("ready");
     expect(s.pageSizes).toHaveLength(100);

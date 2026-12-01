@@ -13,6 +13,9 @@ export function startBrowserHarness(native: MemoryTransportPair["native"]): void
       queueMicrotask(() =>
         native.deliver({ type: "saveResult", requestId: m.requestId, ok: true, storageMode: "sibling", error: null }),
       );
+    } else if (m.type === "savePdf") {
+      console.info("[harness] savePdf", m.pdfBase64.length, "base64 chars");
+      queueMicrotask(() => native.deliver({ type: "pdfSaveResult", requestId: m.requestId, ok: true, error: null }));
     } else if (m.type === "exportReady") {
       const bytes = Uint8Array.from(atob(m.pdfBase64), (c) => c.charCodeAt(0));
       const a = document.createElement("a");
