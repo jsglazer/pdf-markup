@@ -57,7 +57,9 @@ struct ReviewerCriteriaTests {
         #expect(!storage.contains("Data(contentsOf"))
         #expect(!storage.contains(".write(to"))
         let io = try String(contentsOf: Self.repoRoot.appendingPathComponent("Sources/PDFMarkupCore/FileCoordination.swift"), encoding: .utf8)
-        #expect(io.components(separatedBy: "NSFileCoordinator(filePresenter: nil).coordinate(").count - 1 == 4)
+        let coordinated = io.components(separatedBy: "NSFileCoordinator(filePresenter: nil).coordinate(").count - 1
+            + io.components(separatedBy: "NSFileCoordinator(filePresenter: presenter).coordinate(").count - 1
+        #expect(coordinated == 4) // read, write (both optionally as a related item), delete, list
     }
 
     // MARK: Audit 20261111 — App-target fixes that only a source scan can pin (no App test target).
@@ -97,11 +99,10 @@ struct ReviewerCriteriaTests {
         #expect(capture.lowerBound < mainImport.lowerBound)
     }
 
-    @Test func pdfHashingAndSidecarSharingStayOffTheMainActor() throws {
+    @Test func pdfHashingAndSidecarAccessStayOffTheMainActor() throws {
         let model = try Self.appSource("DocumentModel.swift")
         #expect(!model.contains("PDFFingerprint"), "hash inside PDFLoader's detached task")
-        #expect(!model.contains("coordinatedRead"), "sidecar share must go through the session queue")
-        #expect(model.contains("session.copyActiveSidecar"))
+        #expect(!model.contains("coordinatedRead"), "sidecar access must go through the session queue")
     }
 
     @Test func exportNamesAreSanitizedAndScratchFilesCleaned() throws {

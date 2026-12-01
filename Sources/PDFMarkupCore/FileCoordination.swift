@@ -11,15 +11,64 @@ public protocol FileCoordinating: Sendable {
     func coordinatedDelete(at url: URL) throws
     /// Directory listing under a read coordination; empty when the directory does not exist.
     func coordinatedList(directory: URL) throws -> [URL]
+    /// Read / write `url` as a *related item* of `primary` (macOS App Sandbox): a sandboxed app that can
+    /// open `deck.pdf` may also read and write `deck.<other extension>` beside it, without a folder grant,
+    /// when it coordinates through a file presenter naming the PDF as its primary item and declares the
+    /// extension with `NSIsRelatedItemType`. `primary == nil` is a plain coordinated access.
+    func coordinatedRead(at url: URL, relatedTo primary: URL?) throws -> Data?
+    func coordinatedWrite(_ data: Data, to url: URL, relatedTo primary: URL?) throws
+}
+
+public extension FileCoordinating {
+    func coordinatedRead(at url: URL, relatedTo primary: URL?) throws -> Data? {
+        try coordinatedRead(at: url)
+    }
+
+    func coordinatedWrite(_ data: Data, to url: URL, relatedTo primary: URL?) throws {
+        try coordinatedWrite(data, to: url, createParentDirectories: false)
+    }
+}
+
+/// The file presenter that makes a sidecar a related item of its PDF (see `FileCoordinating`).
+final class RelatedItemPresenter: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let primaryPresentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+
+    init(item: URL, primary: URL) {
+        presentedItemURL = item
+        primaryPresentedItemURL = primary
+    }
+
+    /// Runs `body` with the presenter registered, so the sandbox extends the PDF's access to `item`.
+    static func with<T>(item: URL, primary: URL?, _ body: (NSFilePresenter?) throws -> T) rethrows -> T {
+        guard let primary else { return try body(nil) }
+        let presenter = RelatedItemPresenter(item: item, primary: primary)
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer { NSFileCoordinator.removeFilePresenter(presenter) }
+        return try body(presenter)
+    }
 }
 
 public struct CoordinatedFileIO: FileCoordinating {
     public init() {}
 
     public func coordinatedRead(at url: URL) throws -> Data? {
+        try read(at: url, presenter: nil)
+    }
+
+    public func coordinatedRead(at url: URL, relatedTo primary: URL?) throws -> Data? {
+        try RelatedItemPresenter.with(item: url, primary: primary) { try read(at: url, presenter: $0) }
+    }
+
+    public func coordinatedWrite(_ data: Data, to url: URL, relatedTo primary: URL?) throws {
+        try RelatedItemPresenter.with(item: url, primary: primary) { try write(data, to: url, createParentDirectories: false, presenter: $0) }
+    }
+
+    private func read(at url: URL, presenter: NSFilePresenter?) throws -> Data? {
         var coordinationError: NSError?
         var result: Result<Data?, Error> = .success(nil)
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordinationError) { actualURL in
+        NSFileCoordinator(filePresenter: presenter).coordinate(readingItemAt: url, options: [], error: &coordinationError) { actualURL in
             do {
                 result = .success(try Data(contentsOf: actualURL))
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
@@ -43,9 +92,13 @@ public struct CoordinatedFileIO: FileCoordinating {
     }
 
     public func coordinatedWrite(_ data: Data, to url: URL, createParentDirectories: Bool) throws {
+        try write(data, to: url, createParentDirectories: createParentDirectories, presenter: nil)
+    }
+
+    private func write(_ data: Data, to url: URL, createParentDirectories: Bool, presenter: NSFilePresenter?) throws {
         var coordinationError: NSError?
         var result: Result<Void, Error> = .success(())
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { actualURL in
+        NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { actualURL in
             do {
                 if createParentDirectories {
                     try FileManager.default.createDirectory(at: actualURL.deletingLastPathComponent(), withIntermediateDirectories: true)

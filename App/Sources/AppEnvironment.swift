@@ -12,7 +12,8 @@ struct AppEnvironment: Sendable {
     let roots: RootFolderStore
     let recents: RecentFilesStore
     let ring: SidecarVersionRing
-    let fallbackStore: AppContainerSidecarStore
+    /// Pre-1.0.11 on-device sidecars, moved next to their PDFs on open and otherwise cleaned up.
+    let legacySidecars: LegacyContainerSidecars
 
     static func live() throws -> AppEnvironment {
         guard let defaults = UserDefaults(suiteName: defaultsSuiteName) else {
@@ -27,7 +28,7 @@ struct AppEnvironment: Sendable {
             roots: RootFolderStore(defaults: defaults, codec: codec),
             recents: RecentFilesStore(defaults: defaults, codec: codec),
             ring: SidecarVersionRing(directory: directories.sidecarHistory, io: io),
-            fallbackStore: AppContainerSidecarStore(directory: directories.sidecars, io: io)
+            legacySidecars: LegacyContainerSidecars(directory: directories.sidecars, io: io)
         )
     }
 }
@@ -38,18 +39,25 @@ extension AppEnvironment {
         ScratchFolder(parent: FileManager.default.temporaryDirectory, name: "Exports")
     }
 
-    /// `tmp/SidecarExport`: fallback-mode sidecar copies handed to the share sheet (D1).
-    var sidecarExportScratch: ScratchFolder {
+    /// Pre-1.0.11 scratch folder for on-device sidecar exports; only cleared now.
+    private var sidecarExportScratch: ScratchFolder {
         ScratchFolder(parent: FileManager.default.temporaryDirectory, name: "SidecarExport")
     }
 
     /// Launch-time cleanup, run off the main actor: no share is in progress at launch, so leftover
-    /// export copies go, and version-ring folders of documents unused for 90 days are pruned.
+    /// export copies go, version-ring folders of documents unused for 90 days are pruned, and old on-device
+    /// sidecars that hold no markup (or belong to no PDF) are deleted.
     func housekeeping() async {
         let env = self
         await Task.detached(priority: .utility) {
             env.exportScratch.clear()
             env.sidecarExportScratch.clear()
+            do {
+                let removed = try env.legacySidecars.purgeUnneeded()
+                if removed > 0 { AppLog.storage.info("removed \(removed) unneeded on-device sidecar file(s)") }
+            } catch {
+                AppLog.storage.error("on-device sidecar cleanup failed: \(error.localizedDescription, privacy: .public)")
+            }
             do {
                 let removed = try env.ring.pruneDocuments(unusedFor: SidecarVersionRing.defaultRetention)
                 if !removed.isEmpty { AppLog.storage.info("pruned \(removed.count) unused sidecar history folder(s)") }

@@ -112,7 +112,6 @@ final class FakeBookmarkCodec: BookmarkCodec, @unchecked Sendable {
 }
 
 struct FailingStore: SidecarStorageProvider {
-    let mode: StorageMode = .sibling
     func sidecarURL(for document: DocumentIdentity) -> URL { document.pdfURL }
     func readSidecar(for document: DocumentIdentity) throws -> Data? { throw CocoaError(.fileReadNoPermission) }
     func writeSidecar(_ data: Data, for document: DocumentIdentity) throws { throw CocoaError(.fileWriteNoPermission) }

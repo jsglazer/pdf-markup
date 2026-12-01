@@ -40,7 +40,7 @@ enum BackgroundFlush {
     }
 }
 
-/// Share sheet for the flattened export (D9) and the fallback sidecar export (D1).
+/// Share sheet for the flattened export (D9).
 private struct ShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -71,7 +71,7 @@ enum BackgroundFlush {
     }
 }
 
-/// NSSavePanel for the flattened export (D9) and the fallback sidecar export (D1).
+/// NSSavePanel for the flattened export (D9).
 private struct SavePanelPresenter: ViewModifier {
     @Binding var file: URL?
 

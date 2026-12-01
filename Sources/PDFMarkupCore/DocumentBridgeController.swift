@@ -26,8 +26,6 @@ public final class DocumentBridgeController {
     public private(set) var webIsReady = false
     public private(set) var webHasDirtyPages = false
     public private(set) var isClosed = false
-    /// Mirror of the session's storage mode, kept on the main actor for the UI.
-    public private(set) var storageMode: StorageMode
 
     /// Called on main for exports, logs and storage-mode changes; set by the app shell.
     public var onExportReady: ((String, Data) -> Void)?
@@ -35,18 +33,19 @@ public final class DocumentBridgeController {
     /// The annotated PDF was written over the original; the shell serves these bytes from now on.
     public var onPDFSaved: ((Data) -> Void)?
     public var onLog: ((BridgeLogLevel, String) -> Void)?
-    public var onStorageModeChange: ((StorageMode) -> Void)?
     /// Something the user should know but that does not stop work (e.g. markup recovered from an
     /// earlier version of the PDF).
     public var onNotice: ((String) -> Void)?
     /// The document cannot be used (e.g. bridge protocol mismatch).
     public var onFatalError: ((String) -> Void)?
-    /// Markup was chosen for a PDF outside every granted folder: the shell asks the user (Update003).
+    /// Markup was chosen for a PDF whose folder is not granted (iOS): the shell opens the folder picker.
     public var onMarkupGrantRequested: (() -> Void)?
-    /// The web core changed mode (the shell shows the fallback badge only in Markup).
+    /// The web core changed mode.
     public var onModeChange: ((WebMode) -> Void)?
-    /// Whether entering Markup must first ask to grant the PDF's folder; cleared by `continueToMarkup()`.
+    /// Whether entering Markup must first grant the PDF's folder (iOS, `.needsGrant`).
     public private(set) var markupNeedsGrant: Bool
+    /// A failed sidecar save is reported once per document, not on every retry.
+    private var reportedSaveFailure = false
     private let startInMarkup: Bool
 
     public init(
@@ -54,7 +53,6 @@ public final class DocumentBridgeController {
         transport: BridgeTransport,
         pdfURLForWeb: String,
         platform: BridgePlatform,
-        initialStorageMode: StorageMode = .sibling,
         markupNeedsGrant: Bool = false,
         startInMarkup: Bool = false,
         flushTimeout: Duration = DocumentBridgeController.defaultFlushTimeout
@@ -66,7 +64,6 @@ public final class DocumentBridgeController {
         self.pdfURLForWeb = pdfURLForWeb
         self.platform = platform
         self.flushTimeout = flushTimeout
-        storageMode = initialStorageMode
         transport.onReceive = { [weak self] message in self?.handle(message) }
         transport.onSendFailed = { [weak self] message, reason in self?.sendFailed(message, reason: reason) }
     }
@@ -110,12 +107,6 @@ public final class DocumentBridgeController {
         }
     }
 
-    private func applyStorageMode(_ mode: StorageMode) {
-        guard mode != storageMode else { return }
-        storageMode = mode
-        onStorageModeChange?(mode)
-    }
-
     // MARK: Web → native
 
     private func handle(_ message: WebToNativeMessage) {
@@ -134,7 +125,9 @@ public final class DocumentBridgeController {
             runInOrder { [weak self] session in
                 let opened = await session.open()
                 guard let self, !self.isClosed else { return }
-                self.applyStorageMode(opened.storageMode)
+                if opened.movedFromAppStorage {
+                    self.onLog?(.info, "moved this PDF's markup from app storage to the sidecar next to it")
+                }
                 if opened.recoveredFromEarlierPDFVersion {
                     self.onNotice?("This PDF changed since it was last marked up. The markup saved for the earlier version was loaded; check that it still lines up.")
                 }
@@ -145,7 +138,7 @@ public final class DocumentBridgeController {
                     sha256: current.sha256,
                     sidecarJSON: opened.sidecarJSON,
                     platform: self.platform,
-                    storageMode: opened.storageMode
+                    storageMode: .sibling
                 ))
                 self.transport.send(.markupAccess(needsGrant: self.markupNeedsGrant, startInMarkup: self.startInMarkup))
             }
@@ -153,8 +146,12 @@ public final class DocumentBridgeController {
             runInOrder { [weak self] session in
                 let outcome = await session.save(sidecarJSON)
                 guard let self else { return }
-                self.applyStorageMode(outcome.storageMode)
-                self.transport.send(.saveResult(requestId: requestId, ok: outcome.ok, storageMode: outcome.storageMode, error: outcome.error))
+                if !outcome.ok, !self.reportedSaveFailure {
+                    self.reportedSaveFailure = true
+                    self.onNotice?("Markup could not be saved next to the PDF: \(outcome.error ?? "unknown error"). It stays on screen and is saved again on the next change.")
+                }
+                if outcome.ok { self.reportedSaveFailure = false }
+                self.transport.send(.saveResult(requestId: requestId, ok: outcome.ok, storageMode: .sibling, error: outcome.error))
             }
         case let .savePdf(requestId, pdfBase64):
             guard let data = Data(base64Encoded: pdfBase64) else {
@@ -186,13 +183,6 @@ public final class DocumentBridgeController {
         case let .log(level, message):
             onLog?(level, message)
         }
-    }
-
-    /// The user declined to grant the PDF's folder ("Not Now"): enter Markup with the fallback sidecar,
-    /// and do not ask again for this document.
-    public func continueToMarkup() {
-        markupNeedsGrant = false
-        transport.send(.enterMarkup)
     }
 
     private func sendFailed(_ message: NativeToWebMessage, reason: String) {

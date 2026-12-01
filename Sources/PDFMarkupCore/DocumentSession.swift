@@ -22,15 +22,17 @@ public enum ForegroundReconciler {
 
 public struct OpenedSidecar: Equatable, Sendable {
     public let sidecarJSON: String?
-    public let storageMode: StorageMode
-    /// True when no sidecar matched this PDF's bytes and the one shown was saved for an earlier version
-    /// of the PDF at the same location (fallback store, path-keyed index).
+    /// True when the markup came from the pre-1.0.11 app-container store and was saved for an earlier
+    /// version of the PDF at the same location (its bytes changed since).
     public let recoveredFromEarlierPDFVersion: Bool
+    /// True when the markup was moved out of the pre-1.0.11 app-container store into the sidecar beside
+    /// the PDF on this open.
+    public let movedFromAppStorage: Bool
 
-    public init(sidecarJSON: String?, storageMode: StorageMode, recoveredFromEarlierPDFVersion: Bool = false) {
+    public init(sidecarJSON: String?, recoveredFromEarlierPDFVersion: Bool = false, movedFromAppStorage: Bool = false) {
         self.sidecarJSON = sidecarJSON
-        self.storageMode = storageMode
         self.recoveredFromEarlierPDFVersion = recoveredFromEarlierPDFVersion
+        self.movedFromAppStorage = movedFromAppStorage
     }
 }
 
@@ -78,12 +80,16 @@ public struct CoordinatedPDFFile: PDFFileStore {
 
 public struct SaveOutcome: Equatable, Sendable {
     public let ok: Bool
-    public let storageMode: StorageMode
     public let error: String?
+
+    public init(ok: Bool, error: String?) {
+        self.ok = ok
+        self.error = error
+    }
 }
 
-/// One open document's sidecar lifecycle: open, coordinated saves with automatic D1 fallback,
-/// the D8 version ring and foreground reconciliation. No WKWebView, no UI — fully testable.
+/// One open document's sidecar lifecycle: open, coordinated saves next to the PDF, the D8 version ring
+/// and foreground reconciliation. No WKWebView, no UI — fully testable.
 ///
 /// An actor on its own serial dispatch queue: every `NSFileCoordinator` call it makes (which can block
 /// while a File Provider downloads, uploads or holds a presenter lock) runs there, never on the main
@@ -96,85 +102,74 @@ public actor DocumentSession {
     private let pdfFile: PDFFileStore?
     private let queue = DispatchSerialQueue(label: "com.jsglazer.pdf-markup.session", qos: .userInitiated)
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-    private let primary: SidecarStorageProvider?
-    private let fallback: SidecarStorageProvider
+    private let store: SidecarStorageProvider?
+    private let legacy: LegacyContainerSidecars?
     private let ring: SidecarVersionRing
-    public private(set) var storageMode: StorageMode
-    /// Bytes this session last read from or wrote to the active store.
+    /// Bytes this session last read from or wrote to the sidecar.
     private var lastKnown: Data?
 
+    public static let noSidecarAccess = "Markup is saved in a file next to the PDF, and this app has no access to the PDF's folder."
+
     /// - Parameters:
-    ///   - primary: the sibling store when a root covers the PDF; nil → fallback mode from the start.
-    ///   - fallback: the app-container store.
+    ///   - store: the sidecar next to the PDF; nil when it cannot be reached (iOS, folder not granted) —
+    ///     the document opens, but markup cannot be saved.
+    ///   - legacy: the pre-1.0.11 app-container sidecars, moved next to the PDF on open.
     ///   - pdfFile: the PDF itself, for native annotations; nil → `savePDF` always fails.
-    public init(document: DocumentIdentity, primary: SidecarStorageProvider?, fallback: SidecarStorageProvider, ring: SidecarVersionRing, pdfFile: PDFFileStore? = nil) {
+    public init(document: DocumentIdentity, store: SidecarStorageProvider?, legacy: LegacyContainerSidecars? = nil, ring: SidecarVersionRing, pdfFile: PDFFileStore? = nil) {
         self.document = document
         identity = document
         self.pdfFile = pdfFile
-        self.primary = primary
-        self.fallback = fallback
+        self.store = store
+        self.legacy = legacy
         self.ring = ring
-        storageMode = primary == nil ? .fallback : .sibling
     }
 
-    private var active: SidecarStorageProvider {
-        if storageMode == .sibling, let primary { return primary }
-        return fallback
-    }
-
-    /// Reads the sidecar. In sibling mode a missing sibling falls back to an earlier fallback copy
-    /// (e.g. written while the folder was not granted). The loaded bytes go into the ring before any
-    /// save can overwrite them, so even a malformed sidecar is preserved.
+    /// Reads the sidecar next to the PDF. When there is none, markup this PDF had in the old app-container
+    /// store is moved next to it (written, then the container copy deleted). The loaded bytes go into the
+    /// ring before any save can overwrite them, so even a malformed sidecar is preserved.
     public func open() -> OpenedSidecar {
         var data: Data?
-        if storageMode == .sibling, let primary {
+        var readable = store != nil
+        if let store {
             do {
-                data = try primary.readSidecar(for: identity)
-                lastKnown = data
+                data = try store.readSidecar(for: identity)
             } catch {
-                storageMode = .fallback // sibling unreadable → behave as fallback (D1)
+                readable = false // never move old markup over a sidecar that exists but could not be read
             }
         }
-        if data == nil {
-            data = try? fallback.readSidecar(for: identity)
-            if storageMode == .fallback { lastKnown = data }
-        }
+        lastKnown = data
         var recovered = false
-        if data == nil, let earlier = try? fallback.readSidecarFromEarlierPDFVersion(for: identity) {
-            // The PDF's bytes changed. Show the earlier markup instead of an empty document; lastKnown
-            // stays nil, so the first save writes it under the new hash.
-            data = earlier
-            recovered = true
+        var moved = false
+        if data == nil, let legacy, let found = try? legacy.find(for: identity) {
+            data = found.data
+            recovered = found.fromEarlierPDFVersion
+            if readable, let store, (try? store.writeSidecar(found.data, for: identity)) != nil {
+                lastKnown = found.data
+                legacy.remove(found)
+                moved = true
+            }
         }
         if let data { _ = try? ring.push(data, for: identity.sha256) }
-        return OpenedSidecar(sidecarJSON: data.map { String(decoding: $0, as: UTF8.self) }, storageMode: storageMode, recoveredFromEarlierPDFVersion: recovered)
+        return OpenedSidecar(sidecarJSON: data.map { String(decoding: $0, as: UTF8.self) }, recoveredFromEarlierPDFVersion: recovered, movedFromAppStorage: moved)
     }
 
-    /// Coordinated atomic write. If the sibling write fails, switches to the fallback store for the
-    /// rest of the session (D1) and writes there.
+    /// Coordinated atomic write of the sidecar next to the PDF. There is no other place to save: a
+    /// failure is reported, and the web core keeps the page dirty.
     public func save(_ sidecarJSON: String) -> SaveOutcome {
+        guard let store else { return SaveOutcome(ok: false, error: Self.noSidecarAccess) }
         let data = Data(sidecarJSON.utf8)
-        if storageMode == .sibling, let primary {
-            do {
-                try primary.writeSidecar(data, for: identity)
-                lastKnown = data
-                return SaveOutcome(ok: true, storageMode: .sibling, error: nil)
-            } catch {
-                storageMode = .fallback
-            }
-        }
         do {
-            try fallback.writeSidecar(data, for: identity)
+            try store.writeSidecar(data, for: identity)
             lastKnown = data
-            return SaveOutcome(ok: true, storageMode: .fallback, error: nil)
+            return SaveOutcome(ok: true, error: nil)
         } catch {
-            return SaveOutcome(ok: false, storageMode: storageMode, error: error.localizedDescription)
+            return SaveOutcome(ok: false, error: error.localizedDescription)
         }
     }
 
     /// D8 foreground check. Backs up an external version to the ring before it is overwritten.
     public func reconcileOnForeground(hasDirtyPages: Bool) -> ReconcileAction {
-        let onDisk = try? active.readSidecar(for: identity)
+        let onDisk = try? store?.readSidecar(for: identity)
         let action = ForegroundReconciler.decide(lastKnown: lastKnown, onDisk: onDisk, hasDirtyPages: hasDirtyPages)
         switch action {
         case .upToDate:
@@ -213,27 +208,11 @@ public actor DocumentSession {
         }
         let sha = PDFFingerprint.sha256Hex(of: data)
         identity = DocumentIdentity(pdfURL: identity.pdfURL, fileName: identity.fileName, sha256: sha)
-        // The app-container store is keyed by the PDF's hash: carry the markup over to the new key so the
-        // next open finds it directly (rather than as "markup from an earlier version of the PDF").
-        if storageMode == .fallback, let lastKnown { try? fallback.writeSidecar(lastKnown, for: identity) }
         return PDFSaveOutcome(ok: true, error: nil, sha256: sha)
     }
 
     /// Snapshot of the final state into the ring when the document closes.
     public func close() {
         if let lastKnown { _ = try? ring.push(lastKnown, for: identity.sha256) }
-    }
-
-    /// The file a "Export sidecar" share action should hand to the share sheet (fallback mode).
-    public var activeSidecarURL: URL {
-        active.sidecarURL(for: identity)
-    }
-
-    /// Fallback-mode "Export": copies the active sidecar to `target` (a share-sheet scratch file) on the
-    /// session queue. Returns false when there is no markup yet.
-    public func copyActiveSidecar(to target: URL, io: FileCoordinating) throws -> Bool {
-        guard let data = try active.readSidecar(for: identity) else { return false }
-        try io.coordinatedWrite(data, to: target, createParentDirectories: true)
-        return true
     }
 }

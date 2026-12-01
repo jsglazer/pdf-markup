@@ -1,9 +1,9 @@
 {
   "nativeToWeb": [
     { "type": "openDocument", "pdfURL": "pdfmarkup://app/__document__/3f2a.pdf", "fileName": "deck.pdf", "sha256": "ab12", "sidecarJSON": null, "platform": "ios", "storageMode": "sibling" },
-    { "type": "openDocument", "pdfURL": "pdfmarkup://app/__document__/3f2a.pdf", "fileName": "deck.pdf", "sha256": "ab12", "sidecarJSON": "{\"schemaVersion\":1}", "platform": "macos", "storageMode": "fallback" },
+    { "type": "openDocument", "pdfURL": "pdfmarkup://app/__document__/3f2a.pdf", "fileName": "deck.pdf", "sha256": "ab12", "sidecarJSON": "{\"schemaVersion\":1}", "platform": "macos", "storageMode": "sibling" },
     { "type": "saveResult", "requestId": "save-1", "ok": true, "storageMode": "sibling", "error": null },
-    { "type": "saveResult", "requestId": "save-2", "ok": false, "storageMode": "fallback", "error": "permission denied" },
+    { "type": "saveResult", "requestId": "save-2", "ok": false, "storageMode": "sibling", "error": "permission denied" },
     { "type": "flushRequest", "requestId": "flush-1", "reason": "background" },
     { "type": "reloadScene", "sidecarJSON": "{\"schemaVersion\":1,\"pages\":{}}" },
     { "type": "requestExport" },

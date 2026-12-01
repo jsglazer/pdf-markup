@@ -12,7 +12,8 @@
 /** v2 (Update002): savePdf / pdfSaveResult. v3 (Update003): markupAccess, enterMarkup, requestMarkupGrant, modeChanged. */
 export const BRIDGE_PROTOCOL_VERSION = 3;
 
-export type StorageMode = "sibling" | "fallback";
+/** Where the sidecar lives: always next to the PDF since 1.0.11 (the on-device "fallback" store was removed). */
+export type StorageMode = "sibling";
 export type Platform = "ios" | "macos" | "browser";
 export type FlushReason = "background" | "close" | "conflict";
 export type LogLevel = "info" | "warn" | "error";
@@ -63,9 +64,9 @@ export interface PdfSaveResultMessage {
 }
 
 /**
- * Sent right after openDocument (Update003). `needsGrant`: the PDF is outside every granted folder, so
- * entering Markup first asks the shell (requestMarkupGrant) whether to grant its folder. `startInMarkup`:
- * the user just granted the folder from that prompt, so the reopened document goes straight into Markup.
+ * Sent right after openDocument (Update003). `needsGrant` (iOS): the PDF's folder is not granted, so
+ * entering Markup first asks the shell (requestMarkupGrant), which opens the folder picker. `startInMarkup`:
+ * the user just granted the folder, so the reopened document goes straight into Markup.
  */
 export interface MarkupAccessMessage {
   type: "markupAccess";
@@ -73,7 +74,7 @@ export interface MarkupAccessMessage {
   startInMarkup: boolean;
 }
 
-/** The user answered "Not Now" to the folder prompt: enter Markup with the on-device sidecar. */
+/** Markup may start now (the PDF's folder is reachable). */
 export interface EnterMarkupMessage {
   type: "enterMarkup";
 }
@@ -132,7 +133,7 @@ export interface SavePdfMessage {
   pdfBase64: string;
 }
 
-/** Markup was chosen for a PDF whose folder is not granted: the shell asks the user (Update003). */
+/** Markup was chosen for a PDF whose folder is not granted (iOS): the shell opens the folder picker. */
 export interface RequestMarkupGrantMessage {
   type: "requestMarkupGrant";
 }
@@ -170,7 +171,7 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isStrOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
-const isStorageMode = (v: unknown): v is StorageMode => v === "sibling" || v === "fallback";
+const isStorageMode = (v: unknown): v is StorageMode => v === "sibling";
 const isPlatform = (v: unknown): v is Platform => v === "ios" || v === "macos" || v === "browser";
 const isMode = (v: unknown): v is ModeName => v === "reading" || v === "markup" || v === "annotate";
 const isFlushReason = (v: unknown): v is FlushReason =>

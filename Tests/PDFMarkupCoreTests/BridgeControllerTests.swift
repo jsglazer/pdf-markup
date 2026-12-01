@@ -20,8 +20,8 @@ struct BridgeControllerTests {
         ring = SidecarVersionRing(directory: dirs.sidecarHistory, io: CoordinatedFileIO())
         let session = DocumentSession(
             document: identity(pdf, sha: "s1"),
-            primary: SiblingSidecarStore(root: root, io: CoordinatedFileIO()),
-            fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: CoordinatedFileIO()),
+            store: SiblingSidecarStore(scopes: [root], relatedItem: false, io: CoordinatedFileIO()),
+            legacy: LegacyContainerSidecars(directory: dirs.sidecars, io: CoordinatedFileIO()),
             ring: ring
         )
         controller = DocumentBridgeController(session: session, transport: transport, pdfURLForWeb: "pdfmarkup://app/__document__/t.pdf", platform: .ios)
@@ -57,29 +57,32 @@ struct BridgeControllerTests {
         #expect(transport.sent.last == .enterMarkup)
     }
 
-    @Test func markupOutsideTheGrantedFoldersAsksFirstAndNotNowEntersMarkup() async throws {
+    @Test func markupWithoutFolderAccessAsksTheShellEveryTimeAndReportsFailedSavesOnce() async throws {
         let dirs = AppDirectories(applicationSupport: tmp.url.appendingPathComponent("AppSupport2"))
         let session = DocumentSession(
             document: identity(pdf, sha: "s1"),
-            primary: nil,
-            fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: CoordinatedFileIO()),
+            store: nil,
             ring: SidecarVersionRing(directory: dirs.sidecarHistory, io: CoordinatedFileIO())
         )
         let t = MemoryBridgeTransport()
-        let c = DocumentBridgeController(session: session, transport: t, pdfURLForWeb: "pdfmarkup://app/__document__/t.pdf", platform: .macos, initialStorageMode: .fallback, markupNeedsGrant: true)
+        let c = DocumentBridgeController(session: session, transport: t, pdfURLForWeb: "pdfmarkup://app/__document__/t.pdf", platform: .ios, markupNeedsGrant: true)
         var asked = 0
+        var notices: [String] = []
         c.onMarkupGrantRequested = { asked += 1 }
+        c.onNotice = { notices.append($0) }
         t.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         await c.drainIO()
         #expect(t.sent.last == .markupAccess(needsGrant: true, startInMarkup: false))
         t.receiveFromWeb(.requestMarkupGrant)
-        #expect(asked == 1)
-        #expect(t.sent.last == .markupAccess(needsGrant: true, startInMarkup: false)) // nothing until the user answers
-        c.continueToMarkup()
-        #expect(t.sent.last == .enterMarkup)
-        #expect(!c.markupNeedsGrant)
-        t.receiveFromWeb(.requestMarkupGrant) // later Markup requests no longer ask
-        #expect(asked == 1)
+        t.receiveFromWeb(.requestMarkupGrant) // a cancelled folder picker: asking again opens it again
+        #expect(asked == 2)
+        #expect(t.sent.last == .markupAccess(needsGrant: true, startInMarkup: false)) // Markup never starts without access
+        t.receiveFromWeb(.saveScene(requestId: "a", sidecarJSON: "{}"))
+        t.receiveFromWeb(.saveScene(requestId: "b", sidecarJSON: "{}"))
+        await c.drainIO()
+        #expect(t.sent.last == .saveResult(requestId: "b", ok: false, storageMode: .sibling, error: DocumentSession.noSidecarAccess))
+        #expect(notices.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: dirs.sidecars.path))
     }
 
     @Test func modeChangesReachTheShell() throws {

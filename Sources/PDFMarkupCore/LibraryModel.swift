@@ -1,12 +1,12 @@
 import Foundation
 import Observation
 
-/// Home-screen state: recent files, granted roots, and the D2 "grant this folder?" decisions. Lives in the
-/// core package (injected stores, no UI) so the grant / decline / relink decisions are unit-tested.
+/// Home-screen state: recent files, granted roots, and folder grants. Lives in the core package (injected
+/// stores, no UI) so the grant decisions are unit-tested.
 ///
-/// Update003: opening a PDF never prompts. A PDF outside every granted folder opens with the plan
-/// `.needsGrant`; the document asks only when Markup (Excalidraw) is first chosen, since that is the only
-/// mode that writes a sidecar.
+/// Opening a PDF never prompts. Markup's sidecar is always saved next to the PDF (Update003 1.0.11): on
+/// macOS with no grant at all (`.relatedItem`); on iOS a PDF outside every granted folder opens with
+/// `.needsGrant`, and choosing Markup opens the folder picker.
 @MainActor
 @Observable
 public final class LibraryModel {
@@ -14,7 +14,7 @@ public final class LibraryModel {
         public let id = UUID()
         public let pdfURL: URL
         public let plan: SidecarAccessPlan
-        /// Open straight into Markup: the folder was just granted from the document's Markup prompt.
+        /// Open straight into Markup: the folder was just granted when Markup was chosen (iOS).
         public let startInMarkup: Bool
 
         public init(pdfURL: URL, plan: SidecarAccessPlan, startInMarkup: Bool = false) {
@@ -37,16 +37,18 @@ public final class LibraryModel {
     public enum ImportKind: Sendable { case pdf, folder }
     public var importKind: ImportKind = .pdf
     public var importing = false
-    /// The PDF to reopen after a folder grant (the Markup prompt or the Relink badge).
+    /// Where the importer starts: the PDF's own folder when Markup asks for its folder.
+    public private(set) var importDirectory: URL?
+    /// The PDF to reopen after a folder grant chosen from Markup.
     private var folderPickReopens: URL?
-    /// The reopened PDF goes straight into Markup (the grant came from the Markup prompt).
+    /// The reopened PDF goes straight into Markup.
     private var folderPickStartsMarkup = false
-    /// PDFs whose folder grant the user declined this launch (D2 → fallback store).
-    private var declined: Set<String> = []
+    private let relatedItemsAllowed: Bool
 
-    public init(roots: RootFolderStore, recents: RecentFilesStore) {
+    public init(roots: RootFolderStore, recents: RecentFilesStore, relatedItemsAllowed: Bool = SidecarAccessPlanner.platformAllowsRelatedItems) {
         rootStore = roots
         recentStore = recents
+        self.relatedItemsAllowed = relatedItemsAllowed
         refresh()
     }
 
@@ -56,18 +58,19 @@ public final class LibraryModel {
     }
 
     /// Entry point for a PDF chosen in the file importer or the recents list.
-    /// Opens at once in every case; `.needsGrant` defers the folder question to the first Markup.
+    /// Opens at once in every case; `.needsGrant` (iOS) defers the folder picker to the first Markup.
     public func open(_ pdfURL: URL, startInMarkup: Bool = false) {
         rememberRecent(pdfURL)
-        let plan = SidecarAccessPlanner.plan(pdfURL: pdfURL, roots: rootStore, userDeclinedGrant: declined.contains(pdfURL.path))
+        let plan = SidecarAccessPlanner.plan(pdfURL: pdfURL, roots: rootStore, relatedItemsAllowed: relatedItemsAllowed)
         openDocument = OpenRequest(pdfURL: pdfURL, plan: plan, startInMarkup: startInMarkup)
     }
 
-    /// - Parameter startsMarkup: the reopened PDF goes straight into Markup (the Markup prompt).
+    /// - Parameter startsMarkup: the reopened PDF goes straight into Markup.
     public func requestImport(_ kind: ImportKind, reopening pdfURL: URL? = nil, startsMarkup: Bool = false) {
         importKind = kind
         folderPickReopens = kind == .folder ? pdfURL : nil
         folderPickStartsMarkup = kind == .folder && startsMarkup
+        importDirectory = kind == .folder ? pdfURL?.deletingLastPathComponent() : nil
         importing = true
     }
 
@@ -81,28 +84,22 @@ public final class LibraryModel {
             open(url)
         case let (.folder, .success(folder)):
             grantRoot(folder, reopening: reopen, startInMarkup: startsMarkup)
-        case (.folder, .failure):
-            // D2: the folder could not be granted (e.g. a File Provider that blocks folder picks).
+        case let (.folder, .failure(error)):
+            // The folder could not be granted (e.g. a File Provider that blocks folder picks): Markup
+            // stays unavailable for this PDF; Reading and Annotate are unaffected.
             if let reopen {
-                declined.insert(reopen.path)
-                openDocument = OpenRequest(pdfURL: reopen, plan: .fallback, startInMarkup: startsMarkup)
+                errorMessage = Self.markupNeedsFolder(reopen) + " (\(error.localizedDescription))"
             }
         case (.pdf, .failure):
             break
         }
     }
 
-    /// D2: the user answered "Not Now" to the Markup prompt — mark up anyway with the fallback store, and
-    /// do not ask again for this PDF until the app is relaunched.
-    public func declineGrant(for pdfURL: URL) {
-        declined.insert(pdfURL.path)
+    static func markupNeedsFolder(_ pdfURL: URL) -> String {
+        "Markup is saved in a file next to “\(pdfURL.lastPathComponent)”, so it needs access to the folder that contains it."
     }
 
-    public func hasDeclinedGrant(for pdfURL: URL) -> Bool {
-        declined.contains(pdfURL.path)
-    }
-
-    /// A folder picked in the folder importer (from the Markup prompt, the Relink badge, or Settings).
+    /// A folder picked in the folder importer (from Markup or the home screen).
     public func grantRoot(_ folder: URL, reopening pdfURL: URL?, startInMarkup: Bool = false) {
         do {
             let didStart = folder.startAccessingSecurityScopedResource()
@@ -113,11 +110,12 @@ public final class LibraryModel {
         }
         refresh()
         if let pdfURL {
-            if rootStore.root(covering: pdfURL) == nil {
-                // The granted folder does not contain the PDF (or the grant failed): D2 → fallback.
-                declined.insert(pdfURL.path)
+            let covered = rootStore.root(covering: pdfURL) != nil || relatedItemsAllowed
+            if !covered {
+                // The granted folder does not contain the PDF: reopen it without Markup.
+                errorMessage = Self.markupNeedsFolder(pdfURL) + " “\(folder.lastPathComponent)” does not contain it."
             }
-            open(pdfURL, startInMarkup: startInMarkup)
+            open(pdfURL, startInMarkup: startInMarkup && covered)
         }
     }
 

@@ -16,9 +16,10 @@ public enum BridgeProtocol {
     public static let receiveFunction = "window.__pdfMarkupReceive"
 }
 
+/// Where the sidecar lives. Since 1.0.11 it is always next to the PDF; the on-device `fallback` store
+/// was removed, and the field stays on the wire only so the protocol version does not change.
 public enum StorageMode: String, Codable, Sendable {
     case sibling
-    case fallback
 }
 
 public enum BridgePlatform: String, Codable, Sendable {
@@ -59,7 +60,7 @@ public enum NativeToWebMessage: Equatable, Sendable {
     /// Sent right after `openDocument`. `needsGrant`: entering Markup first sends `requestMarkupGrant`.
     /// `startInMarkup`: the folder was just granted from that prompt, so open straight into Markup.
     case markupAccess(needsGrant: Bool, startInMarkup: Bool)
-    /// "Not Now" on the folder prompt: enter Markup with the on-device (fallback) sidecar.
+    /// Markup may start now (the PDF's folder is reachable).
     case enterMarkup
 }
 
@@ -75,7 +76,7 @@ public enum WebToNativeMessage: Equatable, Sendable {
     case exportFailed(message: String)
     /// Native annotations: the whole annotated PDF, written in place over the original file.
     case savePdf(requestId: String, pdfBase64: String)
-    /// Markup was chosen for a PDF outside every granted folder: ask the user whether to grant it.
+    /// Markup was chosen for a PDF whose folder is not granted (iOS): the shell opens the folder picker.
     case requestMarkupGrant
     case modeChanged(mode: WebMode)
     case log(level: BridgeLogLevel, message: String)

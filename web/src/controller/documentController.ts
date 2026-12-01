@@ -127,7 +127,7 @@ export interface ControllerState {
   richEditRequest: number;
   /** Native PDF annotations (Annotate mode). */
   annot: AnnotState;
-  /** The PDF's folder is not granted: entering Markup asks the shell first (Update003). */
+  /** The PDF's folder is not granted (iOS): entering Markup asks the shell to grant it first. */
   markupNeedsGrant: boolean;
 }
 

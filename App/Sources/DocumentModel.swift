@@ -21,14 +21,10 @@ final class DocumentModel {
 
     let pdfURL: URL
     private(set) var phase: Phase = .loading
-    private(set) var storageMode: StorageMode = .sibling
     private(set) var exportedFile: URL?
-    private(set) var sidecarToShare: URL?
     var alertMessage: String?
-    /// The web core's mode (the fallback badge shows only in Markup).
-    private(set) var webMode: WebMode = .reading
-    /// Set while the "save markup next to this PDF?" prompt is up: the folder to suggest (Update003).
-    var markupGrantFolder: URL?
+    /// iOS: Markup was chosen for a PDF whose folder is not granted; the screen opens the folder picker.
+    var onMarkupNeedsFolder: (() -> Void)?
 
     @ObservationIgnored private let environment: AppEnvironment
     @ObservationIgnored private let plan: SidecarAccessPlan
@@ -68,19 +64,19 @@ final class DocumentModel {
             // blocks while the File Provider downloads it; the UI shows the loading state meanwhile.
             let loaded = try await PDFLoader.load(pdfURL, io: environment.io)
             let document = DocumentIdentity(pdfURL: pdfURL, fileName: pdfURL.lastPathComponent, sha256: loaded.sha256)
-            let primary: SidecarStorageProvider? = if case let .sibling(root) = plan {
-                SiblingSidecarStore(root: root, io: environment.io)
-            } else {
-                nil
-            }
-            let initialMode: StorageMode = primary == nil ? .fallback : .sibling
-            // Native annotations are written into the PDF itself, under the PDF's own security scope and
-            // that of the granted root covering it (if any).
+            // Both the sidecar (`deck.pdfmarkup` next to the PDF) and native annotations (written into the
+            // PDF itself) are reached under the PDF's own security scope and that of the granted root
+            // covering it, if any. On macOS the sidecar is a sandbox related item of the PDF.
             var scopes = [pdfURL]
             if case let .sibling(root) = plan { scopes.append(root) }
+            let store: SidecarStorageProvider? = switch plan {
+            case .sibling, .relatedItem:
+                SiblingSidecarStore(scopes: scopes, relatedItem: SidecarAccessPlanner.platformAllowsRelatedItems, io: environment.io)
+            case .needsGrant:
+                nil
+            }
             let pdfFile = CoordinatedPDFFile(url: pdfURL, scopes: scopes, io: environment.io)
-            let session = DocumentSession(document: document, primary: primary, fallback: environment.fallbackStore, ring: environment.ring, pdfFile: pdfFile)
-            storageMode = initialMode
+            let session = DocumentSession(document: document, store: store, legacy: environment.legacySidecars, ring: environment.ring, pdfFile: pdfFile)
 
             let webView = MarkupWebViewFactory.make(
                 schemeHandler: schemeHandler, transport: transport, navigationDelegate: navigationDelegate, profileCSS: profileCSS
@@ -91,16 +87,10 @@ final class DocumentModel {
                 transport: transport,
                 pdfURLForWeb: pdfURLForWeb,
                 platform: Self.platform,
-                initialStorageMode: initialMode,
                 markupNeedsGrant: { if case .needsGrant = plan { true } else { false } }(),
                 startInMarkup: startInMarkup
             )
-            controller.onMarkupGrantRequested = { [weak self] in
-                guard let self, case let .needsGrant(folder) = self.plan else { return }
-                self.markupGrantFolder = folder
-            }
-            controller.onModeChange = { [weak self] mode in self?.webMode = mode }
-            controller.onStorageModeChange = { [weak self] mode in self?.storageMode = mode }
+            controller.onMarkupGrantRequested = { [weak self] in self?.onMarkupNeedsFolder?() }
             controller.onExportReady = { [weak self] name, bytes in self?.exportReady(fileName: name, bytes: bytes) }
             controller.onExportFailed = { [weak self] message in self?.alertMessage = "Export failed: \(message)" }
             controller.onNotice = { [weak self] message in self?.alertMessage = message }
@@ -147,14 +137,6 @@ final class DocumentModel {
         webView.load(URLRequest(url: AppSchemeHandler.indexURL))
     }
 
-    // MARK: Markup folder prompt (Update003)
-
-    /// "Not Now": mark up with the on-device sidecar; the prompt does not come back for this document.
-    func continueMarkupWithoutGrant() {
-        markupGrantFolder = nil
-        controller?.continueToMarkup()
-    }
-
     // MARK: D8 flush points
 
     func didEnterBackground() async {
@@ -173,10 +155,9 @@ final class DocumentModel {
         await controller?.close()
         schemeHandler.unregisterAll()
         if let exportedFile { environment.exportScratch.remove(exportedFile) }
-        if let sidecarToShare { environment.sidecarExportScratch.remove(sidecarToShare) }
     }
 
-    // MARK: D9 export / D1 sidecar export
+    // MARK: D9 export
 
     func requestExport() {
         controller?.requestExport()
@@ -197,31 +178,5 @@ final class DocumentModel {
     func finishedSharingExport() {
         if let exportedFile { environment.exportScratch.remove(exportedFile) }
         exportedFile = nil
-    }
-
-    func finishedSharingSidecar() {
-        if let sidecarToShare { environment.sidecarExportScratch.remove(sidecarToShare) }
-        sidecarToShare = nil
-    }
-
-    /// Fallback mode "Export" action: share a copy of the app-container sidecar JSON. The coordinated
-    /// read and write run on the session's queue, not the main thread.
-    func shareSidecar() {
-        guard let session = controller?.session else { return }
-        let scratch = environment.sidecarExportScratch
-        let io = environment.io
-        let name = pdfURL.lastPathComponent + SiblingSidecarStore.suffix
-        Task {
-            do {
-                let target = try scratch.freshFile(named: name)
-                if try await session.copyActiveSidecar(to: target, io: io) {
-                    sidecarToShare = target
-                } else {
-                    alertMessage = "There is no markup to export yet."
-                }
-            } catch {
-                alertMessage = "Could not export the sidecar: \(error.localizedDescription)"
-            }
-        }
     }
 }

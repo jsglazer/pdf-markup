@@ -13,15 +13,22 @@ struct HomeView: View {
                 } label: {
                     Label("Open PDF…", systemImage: "doc.richtext")
                 }
+                #if os(iOS)
                 Button {
                     library.requestImport(.folder)
                 } label: {
                     Label("Grant Folder Access…", systemImage: "folder.badge.plus")
                 }
+                #endif
             } footer: {
-                Text("Grant your Dropbox slides folder once so markup can be saved next to each PDF and sync with it.")
+                #if os(iOS)
+                Text("Markup is saved in a .pdfmarkup file next to each PDF. Grant your slides folder once so the app can write there.")
+                #else
+                Text("Markup is saved in a .pdfmarkup file next to each PDF, so it syncs and moves with it.")
+                #endif
             }
 
+            #if os(iOS)
             if !library.roots.isEmpty {
                 Section("Granted folders") {
                     ForEach(library.roots, id: \.self) { root in
@@ -29,6 +36,7 @@ struct HomeView: View {
                     }
                 }
             }
+            #endif
 
             Section("Recent") {
                 if library.recentFiles.isEmpty {
@@ -63,7 +71,7 @@ struct HomeView: View {
     }
 }
 
-/// File picker and prompts live at the navigation root (the Markup folder prompt is DocumentScreen's) so they work while a document is on screen
+/// File picker and prompts live at the navigation root so they work while a document is on screen
 /// (attached to HomeView they could not present over a pushed document). One importer only: SwiftUI
 /// honours just the last `.fileImporter` on a view.
 struct LibraryPresentations: ViewModifier {
@@ -74,6 +82,7 @@ struct LibraryPresentations: ViewModifier {
             .fileImporter(isPresented: $library.importing, allowedContentTypes: library.importKind == .pdf ? [.pdf] : [.folder]) { result in
                 library.finishImport(result)
             }
+            .fileDialogDefaultDirectory(library.importDirectory)
             .alert("Error", isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {

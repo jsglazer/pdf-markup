@@ -40,8 +40,8 @@ struct ControllerFixture {
         ring = SidecarVersionRing(directory: dirs.sidecarHistory, io: io)
         let session = DocumentSession(
             document: identity(pdf, sha: sha),
-            primary: SiblingSidecarStore(root: root, io: io),
-            fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: io),
+            store: SiblingSidecarStore(scopes: [root], relatedItem: false, io: io),
+            legacy: LegacyContainerSidecars(directory: dirs.sidecars, io: io),
             ring: ring
         )
         controller = DocumentBridgeController(session: session, transport: transport, pdfURLForWeb: "pdfmarkup://app/__document__/t.pdf", platform: .macos, flushTimeout: flushTimeout)
@@ -199,18 +199,16 @@ struct SessionIsolationTests {
         #expect(kinds == ["open", "access", "flush"])
     }
 
-    @Test func sidecarExportCopiesOnTheSessionQueue() async throws {
+    @Test func sidecarMovesFromAppStorageOnTheSessionQueue() async throws {
         let io = ThreadRecordingIO()
         let tmp = try TempDir()
-        let pdf = try tmp.file("deck.pdf")
-        let fallback = AppContainerSidecarStore(directory: tmp.url.appendingPathComponent("Sidecars"), io: io)
-        let session = DocumentSession(document: identity(pdf, sha: "ab"), primary: nil, fallback: fallback,
-                                      ring: SidecarVersionRing(directory: tmp.url.appendingPathComponent("H"), io: io))
-        let target = tmp.url.appendingPathComponent("Share/deck.pdf.excalidraw.json")
-        #expect(try await session.copyActiveSidecar(to: target, io: io) == false) // nothing yet
-        _ = await session.save("markup")
-        #expect(try await session.copyActiveSidecar(to: target, io: io))
-        #expect(try String(contentsOf: target, encoding: .utf8) == "markup")
+        let pdf = try tmp.file("Root/deck.pdf")
+        let legacy = LegacyContainerSidecars(directory: tmp.url.appendingPathComponent("Sidecars"), io: io)
+        try CoordinatedFileIO().coordinatedWrite(Data("markup".utf8), to: legacy.sidecarURL(sha256: "ab"), createParentDirectories: true)
+        let session = DocumentSession(document: identity(pdf, sha: "ab"), store: SiblingSidecarStore(scopes: [], relatedItem: false, io: io),
+                                      legacy: legacy, ring: SidecarVersionRing(directory: tmp.url.appendingPathComponent("H"), io: io))
+        #expect(await session.open().movedFromAppStorage)
+        #expect(try String(contentsOf: tmp.url.appendingPathComponent("Root/deck.pdfmarkup"), encoding: .utf8) == "markup")
         #expect(io.callsOnMainThread == 0)
     }
 }
@@ -334,48 +332,84 @@ struct WebBundleRouteTests {
     }
 }
 
-@Suite("Audit: fallback sidecars survive a changed PDF (Low)")
-struct EarlierVersionTests {
-    @Test func aChangedPDFOpensWithTheEarlierMarkupAndSavesUnderTheNewHash() async throws {
-        let tmp = try TempDir()
+@Suite("Pre-1.0.11 app-container sidecars: moved next to the PDF, the rest cleaned up")
+struct LegacyContainerTests {
+    struct Env {
+        let tmp: TempDir
         let io = CoordinatedFileIO()
-        let pdf = try tmp.file("Slides/deck.pdf")
-        let fallback = AppContainerSidecarStore(directory: tmp.url.appendingPathComponent("Sidecars"), io: io)
-        let ring = SidecarVersionRing(directory: tmp.url.appendingPathComponent("History"), io: io)
+        let legacy: LegacyContainerSidecars
+        let ring: SidecarVersionRing
 
-        let v1 = DocumentSession(document: identity(pdf, sha: "aaaa"), primary: nil, fallback: fallback, ring: ring)
-        _ = await v1.open()
-        _ = await v1.save("markup-v1")
+        init() throws {
+            tmp = try TempDir()
+            legacy = LegacyContainerSidecars(directory: tmp.url.appendingPathComponent("Sidecars"), io: io)
+            ring = SidecarVersionRing(directory: tmp.url.appendingPathComponent("History"), io: io)
+        }
 
-        // Dropbox replaced the PDF: same path, new bytes.
-        let v2 = DocumentSession(document: identity(pdf, sha: "bbbb"), primary: nil, fallback: fallback, ring: ring)
-        let opened = await v2.open()
-        #expect(opened == OpenedSidecar(sidecarJSON: "markup-v1", storageMode: .fallback, recoveredFromEarlierPDFVersion: true))
-        _ = await v2.save("markup-v2")
-        #expect(try fallback.readSidecar(for: identity(pdf, sha: "bbbb")) == Data("markup-v2".utf8))
-        #expect(try fallback.readSidecar(for: identity(pdf, sha: "aaaa")) == Data("markup-v1".utf8)) // not destroyed
+        func put(_ text: String, sha: String, indexFor pdf: URL? = nil) throws {
+            try io.coordinatedWrite(Data(text.utf8), to: legacy.sidecarURL(sha256: sha), createParentDirectories: true)
+            if let pdf { try io.coordinatedWrite(Data(sha.utf8), to: legacy.pathIndexURL(for: identity(pdf, sha: sha)), createParentDirectories: true) }
+        }
 
-        // Next open of the new version: its own sidecar, no recovery notice.
-        let again = DocumentSession(document: identity(pdf, sha: "bbbb"), primary: nil, fallback: fallback, ring: ring)
-        #expect(await again.open() == OpenedSidecar(sidecarJSON: "markup-v2", storageMode: .fallback))
+        func store() -> SiblingSidecarStore { SiblingSidecarStore(scopes: [], relatedItem: false, io: io) }
     }
 
-    @Test func aDifferentPathDoesNotPickUpAnotherDocumentsMarkup() async throws {
-        let tmp = try TempDir()
-        let io = CoordinatedFileIO()
-        let fallback = AppContainerSidecarStore(directory: tmp.url.appendingPathComponent("Sidecars"), io: io)
-        try fallback.writeSidecar(Data("other".utf8), for: identity(try tmp.file("a.pdf"), sha: "aaaa"))
-        #expect(try fallback.readSidecarFromEarlierPDFVersion(for: identity(try tmp.file("b.pdf"), sha: "bbbb")) == nil)
+    static let drawn = #"{"schemaVersion":1,"pages":{"1":{"elements":[{"id":"a","isDeleted":false}]}}}"#
+    static let blank = #"{"schemaVersion":1,"pages":{}}"#
+    static let erased = #"{"schemaVersion":1,"pages":{"1":{"elements":[{"id":"a","isDeleted":true}]}}}"#
+
+    @Test func aChangedPDFFindsItsMarkupThroughThePathIndexAndMovesIt() async throws {
+        let env = try Env()
+        let pdf = try env.tmp.file("Slides/deck.pdf")
+        try env.put("markup-v1", sha: "aaaa", indexFor: pdf)
+        // The PDF's bytes changed since (annotated, or replaced by Dropbox): same path, new hash.
+        let session = DocumentSession(document: identity(pdf, sha: "bbbb"), store: env.store(), legacy: env.legacy, ring: env.ring)
+        #expect(await session.open() == OpenedSidecar(sidecarJSON: "markup-v1", recoveredFromEarlierPDFVersion: true, movedFromAppStorage: true))
+        #expect(try String(contentsOf: env.tmp.url.appendingPathComponent("Slides/deck.pdfmarkup"), encoding: .utf8) == "markup-v1")
+        #expect(!FileManager.default.fileExists(atPath: env.legacy.directory.path))
+    }
+
+    @Test func aDifferentPathDoesNotPickUpAnotherDocumentsMarkup() throws {
+        let env = try Env()
+        try env.put("other", sha: "aaaa", indexFor: try env.tmp.file("a.pdf"))
+        #expect(try env.legacy.find(for: identity(try env.tmp.file("b.pdf"), sha: "bbbb")) == nil)
     }
 
     @Test func aTamperedIndexPointerIsIgnored() throws {
-        let tmp = try TempDir()
-        let io = CoordinatedFileIO()
-        let pdf = try tmp.file("deck.pdf")
-        let fallback = AppContainerSidecarStore(directory: tmp.url.appendingPathComponent("Sidecars"), io: io)
-        let doc = identity(pdf, sha: "bbbb")
-        try io.coordinatedWrite(Data("../../etc/passwd".utf8), to: fallback.pathIndexURL(for: doc), createParentDirectories: true)
-        #expect(try fallback.readSidecarFromEarlierPDFVersion(for: doc) == nil)
+        let env = try Env()
+        let doc = identity(try env.tmp.file("deck.pdf"), sha: "bbbb")
+        try env.io.coordinatedWrite(Data("../../etc/passwd".utf8), to: env.legacy.pathIndexURL(for: doc), createParentDirectories: true)
+        #expect(try env.legacy.find(for: doc) == nil)
+    }
+
+    @Test func housekeepingKeepsOnlyIndexedSidecarsWithMarkup() throws {
+        let env = try Env()
+        try env.put(Self.drawn, sha: "aa01", indexFor: try env.tmp.file("keep.pdf"))
+        try env.put(Self.blank, sha: "aa02", indexFor: try env.tmp.file("blank.pdf"))
+        try env.put(Self.erased, sha: "aa03", indexFor: try env.tmp.file("erased.pdf"))
+        try env.put(Self.drawn, sha: "aa04") // a copy left behind when annotating changed the PDF's hash
+        try env.put(Self.blank, sha: "aa05")
+        try env.io.coordinatedWrite(Data("aa99".utf8), to: env.legacy.pathIndexURL(for: identity(try env.tmp.file("gone.pdf"), sha: "aa99")), createParentDirectories: true)
+
+        #expect(try env.legacy.purgeUnneeded() == 7) // 3 index entries + 4 sidecars
+        let left = try FileManager.default.contentsOfDirectory(atPath: env.legacy.directory.path).sorted()
+        #expect(left == ["ByPath", "aa01.excalidraw.json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: env.legacy.pathIndexDirectory.path).count == 1)
+    }
+
+    @Test func housekeepingRemovesTheFolderWhenNothingIsLeft() throws {
+        let env = try Env()
+        try env.put(Self.blank, sha: "aa02", indexFor: try env.tmp.file("blank.pdf"))
+        try env.legacy.purgeUnneeded()
+        #expect(!FileManager.default.fileExists(atPath: env.legacy.directory.path))
+        #expect(try env.legacy.purgeUnneeded() == 0) // and a missing folder is fine
+    }
+
+    @Test func unreadableJSONCountsAsMarkup() {
+        #expect(LegacyContainerSidecars.hasMarkup(Data("{not json".utf8)))
+        #expect(!LegacyContainerSidecars.hasMarkup(Data(Self.blank.utf8)))
+        #expect(!LegacyContainerSidecars.hasMarkup(Data(Self.erased.utf8)))
+        #expect(LegacyContainerSidecars.hasMarkup(Data(Self.drawn.utf8)))
     }
 }
 
@@ -482,54 +516,51 @@ struct LibraryModelTests {
         #expect(library.recentFiles.map(\.url.lastPathComponent) == ["week1.pdf"])
     }
 
-    @Test func aPDFOutsideEveryRootOpensAtOnceAndDefersTheFolderQuestion() throws {
+    @Test func onIOSAPDFOutsideEveryRootOpensAtOnceAndMarkupNeedsTheFolder() throws {
+        let ios = LibraryModel(roots: roots, recents: RecentFilesStore(defaults: defaults.defaults, codec: FakeBookmarkCodec()), relatedItemsAllowed: false)
         let pdf = try tmp.file("Elsewhere/deck.pdf")
-        library.open(pdf)
-        // Update003: no prompt on open; the document asks when Markup is first chosen.
-        guard case let .needsGrant(folder) = library.openDocument?.plan else { Issue.record("expected needsGrant plan"); return }
+        ios.open(pdf)
+        guard case let .needsGrant(folder) = ios.openDocument?.plan else { Issue.record("expected needsGrant plan"); return }
         #expect(folder.lastPathComponent == "Elsewhere")
-        #expect(library.openDocument?.startInMarkup == false)
-        // "Not Now" from the Markup prompt is remembered for the launch: reopening is plain fallback.
-        library.declineGrant(for: pdf)
-        #expect(library.hasDeclinedGrant(for: pdf))
-        library.openDocument = nil
-        library.open(pdf)
-        #expect(library.openDocument?.plan == .fallback)
+        #expect(ios.openDocument?.startInMarkup == false)
     }
 
-    @Test func grantingTheFolderFromTheMarkupPromptReopensInSiblingModeInMarkup() throws {
+    @Test func onMacOSAPDFOutsideEveryRootUsesTheSidecarBesideItWithNoPrompt() throws {
+        let mac = LibraryModel(roots: roots, recents: RecentFilesStore(defaults: defaults.defaults, codec: FakeBookmarkCodec()), relatedItemsAllowed: true)
+        mac.open(try tmp.file("Elsewhere/deck.pdf"))
+        #expect(mac.openDocument?.plan == .relatedItem)
+    }
+
+    @Test func grantingTheFolderFromMarkupReopensInSiblingModeInMarkup() throws {
+        let ios = LibraryModel(roots: roots, recents: RecentFilesStore(defaults: defaults.defaults, codec: FakeBookmarkCodec()), relatedItemsAllowed: false)
         let folder = try tmp.dir("Elsewhere")
         let pdf = try tmp.file("Elsewhere/deck.pdf")
-        library.open(pdf)
-        library.requestImport(.folder, reopening: pdf, startsMarkup: true)
-        #expect(library.importing)
-        library.finishImport(.success(folder))
-        #expect(library.roots.count == 1)
-        guard case .sibling = library.openDocument?.plan else { Issue.record("expected sibling plan"); return }
-        #expect(library.openDocument?.startInMarkup == true)
+        ios.open(pdf)
+        ios.requestImport(.folder, reopening: pdf, startsMarkup: true)
+        #expect(ios.importing)
+        #expect(ios.importDirectory?.lastPathComponent == "Elsewhere") // the picker starts in the PDF's folder
+        ios.finishImport(.success(folder))
+        #expect(ios.roots.count == 1)
+        guard case .sibling = ios.openDocument?.plan else { Issue.record("expected sibling plan"); return }
+        #expect(ios.openDocument?.startInMarkup == true)
     }
 
-    @Test func relinkingFromTheBadgeDoesNotForceMarkup() throws {
-        let folder = try tmp.dir("Elsewhere")
-        let pdf = try tmp.file("Elsewhere/deck.pdf")
-        library.requestImport(.folder, reopening: pdf)
-        library.finishImport(.success(folder))
-        #expect(library.openDocument?.startInMarkup == false)
-    }
-
-    @Test func grantingAFolderThatDoesNotContainThePDFFallsBack() throws {
+    @Test func grantingAFolderThatDoesNotContainThePDFSaysSoAndDoesNotStartMarkup() throws {
+        let ios = LibraryModel(roots: roots, recents: RecentFilesStore(defaults: defaults.defaults, codec: FakeBookmarkCodec()), relatedItemsAllowed: false)
         let other = try tmp.dir("Other")
         let pdf = try tmp.file("Elsewhere/deck.pdf")
-        library.requestImport(.folder, reopening: pdf)
-        library.finishImport(.success(other))
-        #expect(library.openDocument?.plan == .fallback)
+        ios.requestImport(.folder, reopening: pdf, startsMarkup: true)
+        ios.finishImport(.success(other))
+        guard case .needsGrant = ios.openDocument?.plan else { Issue.record("expected needsGrant plan"); return }
+        #expect(ios.openDocument?.startInMarkup == false)
+        #expect(ios.errorMessage?.contains("does not contain") == true)
     }
 
-    @Test func aFailedFolderPickFallsBackInsteadOfRefusingToAnnotate() throws {
+    @Test func aFailedFolderPickExplainsWhyMarkupNeedsIt() throws {
         let pdf = try tmp.file("Elsewhere/deck.pdf")
-        library.requestImport(.folder, reopening: pdf)
-        library.finishImport(.failure(CocoaError(.userCancelled)))
-        #expect(library.openDocument?.plan == .fallback)
+        library.requestImport(.folder, reopening: pdf, startsMarkup: true)
+        library.finishImport(.failure(CocoaError(.fileReadNoPermission)))
+        #expect(library.errorMessage?.contains("next to “deck.pdf”") == true)
     }
 
     @Test func removingARecentForgetsIt() throws {

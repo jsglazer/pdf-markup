@@ -69,12 +69,15 @@ struct BookmarkTests {
         let inside = try tmp.file("Root/deck.pdf")
         let outside = try tmp.file("Other/deck.pdf")
 
-        guard case .sibling = SidecarAccessPlanner.plan(pdfURL: inside, roots: roots, userDeclinedGrant: false) else {
-            Issue.record("expected sibling")
-            return
+        for related in [false, true] {
+            guard case .sibling = SidecarAccessPlanner.plan(pdfURL: inside, roots: roots, relatedItemsAllowed: related) else {
+                Issue.record("expected sibling")
+                return
+            }
         }
-        #expect(SidecarAccessPlanner.plan(pdfURL: outside, roots: roots, userDeclinedGrant: false) == .needsGrant(suggestedFolder: outside.deletingLastPathComponent()))
-        #expect(SidecarAccessPlanner.plan(pdfURL: outside, roots: roots, userDeclinedGrant: true) == .fallback)
+        // iOS: outside every root, Markup needs the folder. macOS: the sandbox's related items, no prompt.
+        #expect(SidecarAccessPlanner.plan(pdfURL: outside, roots: roots, relatedItemsAllowed: false) == .needsGrant(suggestedFolder: outside.deletingLastPathComponent()))
+        #expect(SidecarAccessPlanner.plan(pdfURL: outside, roots: roots, relatedItemsAllowed: true) == .relatedItem)
     }
 
     @Test func recentFilesKeepsTwentyNewestFirstWithoutDuplicates() throws {

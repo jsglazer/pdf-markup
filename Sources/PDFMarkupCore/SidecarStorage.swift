@@ -15,62 +15,81 @@ public struct DocumentIdentity: Equatable, Sendable {
 }
 
 /// Injectable sidecar storage (§4 builder constraint). The web core and the bridge never know which
-/// implementation is active; iOS File Provider limits can be mocked or worked around by swapping it.
+/// implementation is active; tests swap in failing or spying stores.
 public protocol SidecarStorageProvider: Sendable {
-    var mode: StorageMode { get }
     func sidecarURL(for document: DocumentIdentity) -> URL
     func readSidecar(for document: DocumentIdentity) throws -> Data?
     func writeSidecar(_ data: Data, for document: DocumentIdentity) throws
-    /// A sidecar saved for an earlier version of the same PDF (same location, different bytes), or nil.
-    /// Only stores keyed by content need this; the default returns nil.
-    func readSidecarFromEarlierPDFVersion(for document: DocumentIdentity) throws -> Data?
 }
 
-public extension SidecarStorageProvider {
-    func readSidecarFromEarlierPDFVersion(for document: DocumentIdentity) throws -> Data? { nil }
-}
-
-/// D1 default: `deck.pdf.excalidraw.json` next to the PDF, inside a security-scoped bookmarked root.
+/// The only sidecar store (Update003 1.0.11): `deck.pdfmarkup` in the same folder as `deck.pdf`. There is
+/// no on-device fallback; Excalidraw markup is always saved next to its PDF.
+///
+/// The name keeps the PDF's base name and changes only the extension, which is what lets the macOS App
+/// Sandbox treat it as a *related item* of the PDF: a PDF the app can open, its sidecar can be read and
+/// written beside it with no folder grant (`relatedItem`). iOS has no related items, so there the
+/// sidecar needs a granted folder covering the PDF (its root is one of `scopes`).
+///
+/// Sidecars written before 1.0.11 were named `deck.pdf.excalidraw.json`. One is still read when no
+/// `deck.pdfmarkup` exists (where the folder grant allows it) and is removed once the new file is written.
 public struct SiblingSidecarStore: SidecarStorageProvider {
-    public static let suffix = ".excalidraw.json"
+    public static let fileExtension = "pdfmarkup"
+    public static let legacySuffix = ".excalidraw.json"
 
-    /// The granted root folder (resolved from its bookmark) whose security scope covers the sidecar.
-    public let root: URL
+    /// Security scopes to hold during each access: the PDF's own URL and, when there is one, the granted
+    /// root folder covering it.
+    public let scopes: [URL]
+    /// Coordinate as a related item of the PDF (macOS).
+    public let relatedItem: Bool
     private let io: FileCoordinating
 
-    public init(root: URL, io: FileCoordinating) {
-        self.root = root
+    public init(scopes: [URL], relatedItem: Bool, io: FileCoordinating) {
+        self.scopes = scopes
+        self.relatedItem = relatedItem
         self.io = io
     }
-
-    public var mode: StorageMode { .sibling }
 
     public func sidecarURL(for document: DocumentIdentity) -> URL {
         Self.sidecarURL(forPDF: document.pdfURL)
     }
 
     public static func sidecarURL(forPDF pdfURL: URL) -> URL {
-        pdfURL.deletingLastPathComponent().appendingPathComponent(pdfURL.lastPathComponent + suffix, isDirectory: false)
+        pdfURL.deletingPathExtension().appendingPathExtension(fileExtension)
+    }
+
+    public static func legacySidecarURL(forPDF pdfURL: URL) -> URL {
+        pdfURL.deletingLastPathComponent().appendingPathComponent(pdfURL.lastPathComponent + legacySuffix, isDirectory: false)
+    }
+
+    private func withScopes<T>(_ body: () throws -> T) rethrows -> T {
+        let started = scopes.map { ($0, $0.startAccessingSecurityScopedResource()) }
+        defer { for (scope, didStart) in started where didStart { scope.stopAccessingSecurityScopedResource() } }
+        return try body()
     }
 
     public func readSidecar(for document: DocumentIdentity) throws -> Data? {
-        let didStart = root.startAccessingSecurityScopedResource()
-        defer { if didStart { root.stopAccessingSecurityScopedResource() } }
-        return try io.coordinatedRead(at: sidecarURL(for: document))
+        try withScopes {
+            let primary = relatedItem ? document.pdfURL : nil
+            if let data = try io.coordinatedRead(at: sidecarURL(for: document), relatedTo: primary) { return data }
+            // A pre-1.0.11 sidecar: readable only under a folder grant; anything else means "none".
+            return try? io.coordinatedRead(at: Self.legacySidecarURL(forPDF: document.pdfURL))
+        }
     }
 
     public func writeSidecar(_ data: Data, for document: DocumentIdentity) throws {
-        let didStart = root.startAccessingSecurityScopedResource()
-        defer { if didStart { root.stopAccessingSecurityScopedResource() } }
-        try io.coordinatedWrite(data, to: sidecarURL(for: document), createParentDirectories: false)
+        try withScopes {
+            try io.coordinatedWrite(data, to: sidecarURL(for: document), relatedTo: relatedItem ? document.pdfURL : nil)
+            let legacy = Self.legacySidecarURL(forPDF: document.pdfURL)
+            if FileManager.default.fileExists(atPath: legacy.path) { try? io.coordinatedDelete(at: legacy) }
+        }
     }
 }
 
-/// D1 fallback: `Application Support/Sidecars/<sha256-of-PDF>.excalidraw.json` in the app container.
-/// Used when no root bookmark covers the PDF or a sibling write fails. Not synced by Dropbox — the UI
-/// shows a persistent "Sidecar not syncing – Export/Relink" badge in this mode.
-public struct AppContainerSidecarStore: SidecarStorageProvider {
-    /// `<Application Support>/Sidecars` — injected (tests pass a temporary directory).
+/// Sidecars that versions before 1.0.11 kept in the app container when the PDF's folder was not granted
+/// (`Application Support/Sidecars/<sha256 of the PDF>.excalidraw.json`, plus a path index in `ByPath/`).
+/// Nothing is written here any more: opening a PDF moves its markup next to it, and launch housekeeping
+/// deletes the rest that hold no markup or belong to no PDF.
+public struct LegacyContainerSidecars: Sendable {
     public let directory: URL
     private let io: FileCoordinating
 
@@ -79,31 +98,18 @@ public struct AppContainerSidecarStore: SidecarStorageProvider {
         self.io = io
     }
 
-    public var mode: StorageMode { .fallback }
-
-    public func sidecarURL(for document: DocumentIdentity) -> URL {
-        directory.appendingPathComponent(document.sha256 + SiblingSidecarStore.suffix, isDirectory: false)
+    public struct Found: Equatable, Sendable {
+        public let data: Data
+        /// The container files to delete once the markup is safely next to the PDF.
+        public let files: [URL]
+        /// Saved for an earlier version of the PDF at the same path (its bytes changed since).
+        public let fromEarlierPDFVersion: Bool
     }
 
-    public func readSidecar(for document: DocumentIdentity) throws -> Data? {
-        // Container URLs are not security-scoped; start returns false and nothing is stopped. The
-        // balanced pattern is kept so every sidecar access looks the same.
-        let didStart = directory.startAccessingSecurityScopedResource()
-        defer { if didStart { directory.stopAccessingSecurityScopedResource() } }
-        return try io.coordinatedRead(at: sidecarURL(for: document))
+    public func sidecarURL(sha256: String) -> URL {
+        directory.appendingPathComponent(sha256 + SiblingSidecarStore.legacySuffix, isDirectory: false)
     }
 
-    public func writeSidecar(_ data: Data, for document: DocumentIdentity) throws {
-        let didStart = directory.startAccessingSecurityScopedResource()
-        defer { if didStart { directory.stopAccessingSecurityScopedResource() } }
-        try io.coordinatedWrite(data, to: sidecarURL(for: document), createParentDirectories: true)
-        // The index is secondary: a failure here must not fail the save itself.
-        try? recordPath(of: document)
-    }
-
-    /// Path-keyed secondary index: `Sidecars/ByPath/<sha256 of the PDF path>.sha256` holds the content
-    /// hash the PDF at that path last had. When the PDF's bytes change (a re-exported deck, Dropbox
-    /// replacing the file), the new hash finds no sidecar, and this index finds the previous one.
     public var pathIndexDirectory: URL { directory.appendingPathComponent("ByPath", isDirectory: true) }
 
     public func pathIndexURL(for document: DocumentIdentity) -> URL {
@@ -111,22 +117,67 @@ public struct AppContainerSidecarStore: SidecarStorageProvider {
         return pathIndexDirectory.appendingPathComponent(PDFFingerprint.sha256Hex(of: Data(pathKey.utf8)) + ".sha256", isDirectory: false)
     }
 
-    private func recordPath(of document: DocumentIdentity) throws {
-        let url = pathIndexURL(for: document)
-        let current = Data(document.sha256.utf8)
-        if try io.coordinatedRead(at: url) == current { return }
-        try io.coordinatedWrite(current, to: url, createParentDirectories: true)
-    }
-
-    public func readSidecarFromEarlierPDFVersion(for document: DocumentIdentity) throws -> Data? {
-        let didStart = directory.startAccessingSecurityScopedResource()
-        defer { if didStart { directory.stopAccessingSecurityScopedResource() } }
-        guard let pointer = try io.coordinatedRead(at: pathIndexURL(for: document)) else { return nil }
+    /// This PDF's markup in the container: by its current bytes, else through the path index.
+    public func find(for document: DocumentIdentity) throws -> Found? {
+        let index = pathIndexURL(for: document)
+        if let data = try io.coordinatedRead(at: sidecarURL(sha256: document.sha256)) {
+            return Found(data: data, files: [sidecarURL(sha256: document.sha256), index], fromEarlierPDFVersion: false)
+        }
+        guard let pointer = try io.coordinatedRead(at: index) else { return nil }
         let previous = String(decoding: pointer, as: UTF8.self)
         // Only a well-formed hex digest may name a file: the pointer never becomes a path component otherwise.
         guard previous != document.sha256, !previous.isEmpty, previous.allSatisfy(\.isHexDigit) else { return nil }
-        let earlier = DocumentIdentity(pdfURL: document.pdfURL, fileName: document.fileName, sha256: previous)
-        return try io.coordinatedRead(at: sidecarURL(for: earlier))
+        guard let data = try io.coordinatedRead(at: sidecarURL(sha256: previous)) else { return nil }
+        return Found(data: data, files: [sidecarURL(sha256: previous), index], fromEarlierPDFVersion: true)
+    }
+
+    public func remove(_ found: Found) {
+        for file in found.files { try? io.coordinatedDelete(at: file) }
+        removeDirectoryIfEmpty()
+    }
+
+    /// Launch housekeeping: deletes container sidecars that hold no markup, or that no PDF path points to
+    /// (copies left behind each time annotating a PDF changed its bytes), index entries whose sidecar is
+    /// gone, and the folder itself once it is empty. Returns how many files were deleted.
+    @discardableResult
+    public func purgeUnneeded() throws -> Int {
+        var removed = 0
+        var referenced: Set<String> = []
+        for entry in try io.coordinatedList(directory: pathIndexDirectory) where entry.pathExtension == "sha256" {
+            let sha = (try? io.coordinatedRead(at: entry)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let valid = !sha.isEmpty && sha.allSatisfy(\.isHexDigit)
+            if valid, let data = try? io.coordinatedRead(at: sidecarURL(sha256: sha)), Self.hasMarkup(data) {
+                referenced.insert(sha)
+            } else if (try? io.coordinatedDelete(at: entry)) != nil {
+                removed += 1
+            }
+        }
+        for file in try io.coordinatedList(directory: directory) where file.lastPathComponent.hasSuffix(SiblingSidecarStore.legacySuffix) {
+            let sha = String(file.lastPathComponent.dropLast(SiblingSidecarStore.legacySuffix.count))
+            if referenced.contains(sha) { continue }
+            if (try? io.coordinatedDelete(at: file)) != nil { removed += 1 }
+        }
+        removeDirectoryIfEmpty()
+        return removed
+    }
+
+    private func removeDirectoryIfEmpty() {
+        let fm = FileManager.default
+        if (try? fm.contentsOfDirectory(atPath: pathIndexDirectory.path))?.isEmpty == true { try? fm.removeItem(at: pathIndexDirectory) }
+        if let rest = try? fm.contentsOfDirectory(atPath: directory.path), rest.allSatisfy({ $0 == ".DS_Store" }) { try? fm.removeItem(at: directory) }
+    }
+
+    /// True when a sidecar holds at least one drawn (not deleted) element. Unreadable JSON counts as
+    /// markup, so it is never deleted on a guess.
+    public static func hasMarkup(_ data: Data) -> Bool {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
+        guard let pages = root["pages"] as? [String: Any] else { return false }
+        for case let page as [String: Any] in pages.values {
+            for case let element as [String: Any] in page["elements"] as? [Any] ?? [] where element["isDeleted"] as? Bool != true {
+                return true
+            }
+        }
+        return false
     }
 }
 

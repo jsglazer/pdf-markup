@@ -17,12 +17,12 @@ struct PDFAnnotationSaveTests {
         dirs = AppDirectories(applicationSupport: tmp.url.appendingPathComponent("AppSupport"))
     }
 
-    func session(primary: Bool = true) throws -> DocumentSession {
+    func session() throws -> DocumentSession {
         let io = CoordinatedFileIO()
         return DocumentSession(
             document: identity(pdf, sha: PDFFingerprint.sha256Hex(of: original)),
-            primary: primary ? SiblingSidecarStore(root: pdf.deletingLastPathComponent(), io: io) : nil,
-            fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: io),
+            store: SiblingSidecarStore(scopes: [pdf.deletingLastPathComponent()], relatedItem: false, io: io),
+            legacy: LegacyContainerSidecars(directory: dirs.sidecars, io: io),
             ring: SidecarVersionRing(directory: dirs.sidecarHistory, io: io),
             pdfFile: CoordinatedPDFFile(url: pdf, scopes: [pdf], io: io)
         )
@@ -61,29 +61,28 @@ struct PDFAnnotationSaveTests {
         let io = CoordinatedFileIO()
         let s = DocumentSession(
             document: identity(pdf),
-            primary: nil,
-            fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: io),
+            store: nil,
             ring: SidecarVersionRing(directory: dirs.sidecarHistory, io: io)
         )
         #expect(await !s.savePDF(annotated).ok)
     }
 
-    @Test func fallbackMarkupFollowsThePDFsNewHash() async throws {
-        let s = try session(primary: false)
+    @Test func markupBesideThePDFSurvivesAnnotatingItAndNothingGoesToTheAppContainer() async throws {
+        let s = try session()
         _ = await s.open()
         #expect(await s.save(#"{"schemaVersion":1}"#).ok)
         #expect(await s.savePDF(annotated).ok)
-        // Reopening the annotated PDF finds the markup under the new hash, not as an "earlier version".
+        // The sidecar is found by the PDF's name, so the new hash changes nothing.
         let io = CoordinatedFileIO()
         let reopened = DocumentSession(
             document: identity(pdf, sha: PDFFingerprint.sha256Hex(of: annotated)),
-            primary: nil,
-            fallback: AppContainerSidecarStore(directory: dirs.sidecars, io: io),
+            store: SiblingSidecarStore(scopes: [], relatedItem: false, io: io),
+            legacy: LegacyContainerSidecars(directory: dirs.sidecars, io: io),
             ring: SidecarVersionRing(directory: dirs.sidecarHistory, io: io)
         )
         let opened = await reopened.open()
-        #expect(opened.sidecarJSON == #"{"schemaVersion":1}"#)
-        #expect(!opened.recoveredFromEarlierPDFVersion)
+        #expect(opened == OpenedSidecar(sidecarJSON: #"{"schemaVersion":1}"#))
+        #expect(!FileManager.default.fileExists(atPath: dirs.sidecars.path))
     }
 
     @MainActor
