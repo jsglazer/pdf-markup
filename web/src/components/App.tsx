@@ -10,6 +10,15 @@ import { AnnotTextDialog } from "./AnnotTextDialog";
 import { DEFAULT_TEXT_SIZE } from "../../build/vendorPatches";
 import type { RichKind } from "../controller/documentController";
 import type { EquationRenderer } from "../equations/equation";
+import type { Quad } from "../annotations/model";
+import { pdfTextSelection, pointInRange, selectionQuads } from "./textSelection";
+
+interface TextMenu {
+  x: number;
+  y: number;
+  range: Range;
+  parts: { page: number; quads: Quad[] }[];
+}
 
 interface Props {
   controller: DocumentController;
@@ -24,6 +33,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
   const [zoomCommand, setZoomCommand] = useState<{ kind: "in" | "out" | "fit"; nonce: number } | null>(null);
   const [richDialog, setRichDialog] = useState<{ kind: RichKind; source: string; editId: string | null } | null>(null);
   const [navigateTo, setNavigateTo] = useState<{ page: number; nonce: number } | null>(null);
+  const [textMenu, setTextMenu] = useState<TextMenu | null>(null);
   const source = state.phase === "ready" ? controller.pdfSource : null;
   // One preview cache per opened document (keyed by the PDF source instance).
   const previewCache = useMemo(() => new PreviewCache(renderPreview), [renderPreview, source]);
@@ -74,6 +84,29 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [mode, textEditOpen, controller]);
+
+  // Right-click on selected PDF text (any mode): Copy / Highlight / Underline. Capture phase on window so
+  // Excalidraw's own context menu never opens over a text selection. ⌘C on selected PDF text is kept away
+  // from Excalidraw's copy handler so the browser copies the text.
+  const { pageSizes } = state;
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const range = pdfTextSelection();
+      if (!range || !pointInRange(range, e.clientX, e.clientY)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setTextMenu({ x: e.clientX, y: e.clientY, range: range.cloneRange(), parts: selectionQuads(range, pageSizes.map((s) => s.width)) });
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      if (pdfTextSelection()) e.stopPropagation();
+    };
+    window.addEventListener("contextmenu", onContextMenu, true);
+    window.addEventListener("copy", onCopy, true);
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu, true);
+      window.removeEventListener("copy", onCopy, true);
+    };
+  }, [pageSizes]);
 
   const goTo = useCallback(
     (page: number) => {
@@ -143,6 +176,18 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
           }
         />
       )}
+      {textMenu && (
+        <TextContextMenu
+          menu={textMenu}
+          canAnnotate={state.annot.available}
+          onClose={() => setTextMenu(null)}
+          onMark={(kind) => {
+            controller.markSelection(kind, textMenu.parts);
+            window.getSelection()?.removeAllRanges();
+            setTextMenu(null);
+          }}
+        />
+      )}
       {state.annot.saveError && (
         <div className="banner">Annotations could not be saved into the PDF: {state.annot.saveError}</div>
       )}
@@ -179,6 +224,56 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         equations={equations}
         annot={state.annot}
       />
+    </div>
+  );
+}
+
+/** The right-click menu on selected PDF text. Highlight / Underline are saved into the PDF in any mode. */
+function TextContextMenu(p: { menu: TextMenu; canAnnotate: boolean; onClose: () => void; onMark: (kind: "highlight" | "underline") => void }) {
+  const { menu, onClose } = p;
+  useEffect(() => {
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== "Escape") return;
+      if (e.target instanceof Node && document.querySelector(".text-menu")?.contains(e.target)) return;
+      onClose();
+    };
+    window.addEventListener("pointerdown", close, true);
+    window.addEventListener("keydown", close, true);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", close, true);
+      window.removeEventListener("keydown", close, true);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [onClose]);
+  const copy = () => {
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(menu.range);
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    if (!ok) void navigator.clipboard?.writeText(menu.range.toString()).catch(() => undefined);
+    onClose();
+  };
+  const left = Math.min(menu.x, window.innerWidth - 170);
+  const top = Math.min(menu.y, window.innerHeight - 120);
+  return (
+    <div className="text-menu" role="menu" style={{ left, top }} onPointerDown={(e) => e.preventDefault()}>
+      <button type="button" role="menuitem" onClick={copy}>
+        Copy
+      </button>
+      <button type="button" role="menuitem" disabled={!p.canAnnotate || menu.parts.length === 0} onClick={() => p.onMark("highlight")}>
+        Highlight
+      </button>
+      <button type="button" role="menuitem" disabled={!p.canAnnotate || menu.parts.length === 0} onClick={() => p.onMark("underline")}>
+        Underline
+      </button>
     </div>
   );
 }

@@ -70,12 +70,19 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 .toolbar button.swatch.active { border-color: var(--fg); box-shadow: 0 0 0 2px var(--accent); }
 .toolbar button:disabled { opacity: 0.45; }
 .annot-text-input { font: 15px var(--ui-font); min-height: 90px; }
-/* PDF.js text layer (from pdfjs-dist/web/pdf_viewer.css, trimmed): invisible text runs used only to find which characters a highlight / underline / strike-out drag covers. The zoom comes in through --total-scale-factor on the element. It must take pointer events (the .annot-layer around it does not), or caretRangeFromPoint never lands on its text; the input layer above it still receives the drags. */
-.annot-layer .textLayer { position: absolute; inset: 0; overflow: clip; pointer-events: auto; line-height: 1; text-align: initial; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+/* PDF.js text layer (from pdfjs-dist/web/pdf_viewer.css, trimmed): invisible text runs used for text selection and copy, and to find which characters a highlight / underline / strike-out drag covers. The zoom comes in through --total-scale-factor on the element. It takes pointer events only in Reading mode (.selectable) and during a caret probe (.probing-text); caretRangeFromPoint must be able to land on its text. */
+.annot-layer .textLayer { position: absolute; inset: 0; overflow: clip; pointer-events: none; line-height: 1; text-align: initial; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
 .annot-layer .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; }
 .annot-layer .textLayer > :not(.markedContent), .annot-layer .textLayer .markedContent span:not(.markedContent) { --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
 .annot-layer .textLayer .markedContent { display: contents; }
-.annot-layer .textLayer ::selection { background: transparent; }
+.annot-layer .textLayer ::selection { background: rgba(0, 110, 255, 0.28); }
+/* Text selection (Update003 follow-up): the text layer takes pointer events in Reading mode, and during a caret probe (.probing-text) the layers above it let hit tests through. */
+.annot-layer .textLayer.selectable, .page.probing-text .annot-layer .textLayer { pointer-events: auto; }
+.page.probing-text .annot-input, .page.probing-text .markup-live, .page.probing-text .markup-live *, .page.probing-text .markup-static { pointer-events: none !important; }
+.text-menu { position: fixed; z-index: 200; display: flex; flex-direction: column; min-width: 150px; padding: 4px; background: var(--bar); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--dialog-shadow); font: 13px var(--ui-font); }
+.text-menu button { text-align: left; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; }
+.text-menu button:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+.text-menu button:disabled { opacity: 0.45; }
 .markup-live .excalidraw { --color-surface-lowest: transparent; background: transparent; }
 .markup-live .excalidraw .default-sidebar-trigger, .markup-live .excalidraw .sidebar-trigger, .markup-live .excalidraw .help-icon { display: none; }
 .harness-input { position: fixed; bottom: 8px; right: 8px; z-index: 10; }

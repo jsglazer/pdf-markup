@@ -17,6 +17,7 @@ import {
   type Quad,
 } from "../annotations/model";
 import type { AnnotState, AnnotTextEdit, DocumentController, Mode } from "../controller/documentController";
+import { caretInPage, startTextSelectionDrag } from "./textSelection";
 import type { Point, Rect, Size } from "../geometry/coords";
 import type { PdfDocumentSource } from "../pdf/pdfSource";
 
@@ -41,9 +42,9 @@ type Drag =
   | { kind: "tap"; start: Point };
 
 /**
- * Native annotations of one page (Update002): an SVG drawing them in displayed page points, plus — in
- * Annotate mode — the PDF.js text layer (for text selection) and the pointer handling for every tool.
- * Shown in all modes; it takes input only in Annotate mode.
+ * Native annotations of one page (Update002): an SVG drawing them in displayed page points, the PDF.js
+ * text layer (text selection in every mode, and the text the markup tools find), and in Annotate mode the
+ * pointer handling for every tool. In Reading mode a mouse drag on the page selects text.
  */
 export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, annot }: Props) {
   const annots = controller.annotationsFor(page);
@@ -53,12 +54,11 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
   const textRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const [preview, setPreview] = useState<Drag | null>(null);
-  const wantsText = active && isTextMarkup(annot.tool);
 
-  // PDF.js text layer: only while a text-markup tool is in use on this page.
+  // PDF.js text layer: on every rendered page, in every mode (text selection and copy).
   useEffect(() => {
     const container = textRef.current;
-    if (!wantsText || !container) return;
+    if (!container) return;
     let cancelled = false;
     let cancel: (() => void) | null = null;
     void source.getPage(page).then((handle) => {
@@ -72,9 +72,7 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
       cancel?.();
       container.replaceChildren();
     };
-  }, [wantsText, source, page]);
-
-  if (annots.length === 0 && !active) return null;
+  }, [source, page]);
 
   const toPage = (clientX: number, clientY: number): Point => {
     const r = rootRef.current?.getBoundingClientRect();
@@ -82,31 +80,10 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
     return { x: (clientX - r.left) / zoom, y: (clientY - r.top) / zoom };
   };
 
-  /** Caret under a client point in this page's text layer (the input layer is hidden for the probe). */
+  /** Caret under a client point in this page's text layer (snapping to the nearest text). */
   const caretAt = (clientX: number, clientY: number): Range | null => {
-    const input = inputRef.current;
-    const text = textRef.current;
-    if (!input || !text) return null;
-    input.style.pointerEvents = "none";
-    let range: Range | null = null;
-    try {
-      const doc = document as Document & {
-        caretRangeFromPoint?: (x: number, y: number) => Range | null;
-        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-      };
-      if (doc.caretRangeFromPoint) range = doc.caretRangeFromPoint(clientX, clientY);
-      else if (doc.caretPositionFromPoint) {
-        const pos = doc.caretPositionFromPoint(clientX, clientY);
-        if (pos) {
-          range = document.createRange();
-          range.setStart(pos.offsetNode, pos.offset);
-        }
-      }
-      if (range && text.contains(range.startContainer) && range.startContainer.nodeType === Node.TEXT_NODE) return range;
-      return nearestCaret(text, clientX, clientY);
-    } finally {
-      input.style.pointerEvents = "";
-    }
+    const pageEl = rootRef.current?.closest<HTMLElement>(".page");
+    return pageEl ? caretInPage(pageEl, clientX, clientY) : null;
   };
 
   /** Quads (one per line) covering the text between two carets. */
@@ -145,6 +122,9 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
       const hit = hitTest(annots, p, HIT_SLOP_PX / zoom);
       controller.selectAnnot(hit?.id ?? null);
       dragRef.current = hit && !isTextMarkup(hit.kind) ? { kind: "move", id: hit.id, start: p, dx: 0, dy: 0 } : null;
+      // Off every annotation, Select drags a text selection (copy, or right-click → Highlight / Underline).
+      if (hit) window.getSelection()?.removeAllRanges();
+      else if (e.pointerType !== "touch") startTextSelectionDrag(e.nativeEvent);
     } else if (isTextMarkup(tool)) {
       const anchor = caretAt(e.clientX, e.clientY);
       dragRef.current = { kind: "text", anchor, start: p, quads: [] };
@@ -206,10 +186,13 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
 
   const onDoubleClick = (e: React.MouseEvent) => {
     if (!active) return;
-    const hit = hitTest(annots, toPage(e.clientX, e.clientY), HIT_SLOP_PX / zoom);
+    const at = toPage(e.clientX, e.clientY);
+    const hit = hitTest(annots, at, HIT_SLOP_PX / zoom);
     if (hit && (hit.kind === "note" || hit.kind === "freetext")) {
       controller.selectAnnot(hit.id);
       controller.beginAnnotText(hit.kind, page, { x: hit.rect.x, y: hit.rect.y }, hit.id);
+    } else if (!hit && controller.markupElementAt(page, at, HIT_SLOP_PX / zoom)) {
+      controller.setMode("markup", page); // double-click on Excalidraw markup opens Markup on its page
     }
   };
 
@@ -280,7 +263,17 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
           />
         )}
       </svg>
-      {active && <div ref={textRef} className="textLayer" style={{ ["--total-scale-factor" as string]: zoom }} />}
+      <div
+        ref={textRef}
+        className={`textLayer${mode === "reading" ? " selectable" : ""}`}
+        style={{ ["--total-scale-factor" as string]: zoom }}
+        onPointerDown={(e) => {
+          // Reading mode: a mouse drag selects text, snapping from the margin like the highlight tool.
+          if (mode !== "reading" || e.pointerType !== "mouse" || e.button !== 0 || e.detail > 1) return;
+          e.preventDefault();
+          startTextSelectionDrag(e.nativeEvent);
+        }}
+      />
       {active && (
         <div
           ref={inputRef}
@@ -308,41 +301,6 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
       )}
     </div>
   );
-}
-
-/** How far (in multiples of the nearest run's height) a press may miss the text and still snap to it. */
-const SNAP_LINES = 1.5;
-
-/**
- * A press that misses every text run (in the margin, between lines, past the end of a line) snaps to the
- * nearest run: its start or end when the press is beside it, otherwise the character under the press's x.
- * Null when nothing is close (a scan, or a figure) — the drag then marks an area instead.
- */
-export function nearestCaret(text: HTMLElement, clientX: number, clientY: number): Range | null {
-  let best: { node: Text; rect: DOMRect; score: number } | null = null;
-  for (const span of text.querySelectorAll("span")) {
-    const node = span.firstChild;
-    if (!(node instanceof Text) || !node.data.trim()) continue;
-    const r = span.getBoundingClientRect();
-    if (r.height <= 0) continue;
-    const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
-    if (dy > r.height * SNAP_LINES) continue;
-    const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
-    const score = dy * 4 + dx; // the same line first, then the closest run along it
-    if (!best || score < best.score) best = { node, rect: r, score };
-  }
-  if (!best) return null;
-  const { node, rect } = best;
-  const range = document.createRange();
-  if (clientX <= rect.left) range.setStart(node, 0);
-  else if (clientX >= rect.right) range.setStart(node, node.data.length);
-  else {
-    const doc = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
-    const inside = doc.caretRangeFromPoint?.(clientX, (rect.top + rect.bottom) / 2);
-    if (inside && inside.startContainer === node) return inside;
-    range.setStart(node, Math.round((node.data.length * (clientX - rect.left)) / rect.width));
-  }
-  return range;
 }
 
 function pts(points: readonly Point[]): string {

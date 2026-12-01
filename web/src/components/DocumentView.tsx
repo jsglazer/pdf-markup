@@ -8,6 +8,7 @@ import type { SidecarElement } from "../sidecar/schema";
 import type { DocumentLayout } from "../virtualization/layout";
 import type { Mode } from "../controller/documentController";
 import { PdfPageCanvas } from "./PdfPageCanvas";
+import { selectWordAt, startTextSelectionDrag } from "./textSelection";
 import type { PreviewCache } from "./previewCache";
 import { StaticOverlay } from "./StaticOverlay";
 
@@ -74,6 +75,33 @@ export function DocumentView(props: DocumentViewProps) {
             data-page={slot.page}
             style={{ top: slot.top, left: slot.left, width: slot.width, height: slot.height }}
             onPointerDown={onPointerDown}
+            onPointerDownCapture={(e) => {
+              // Markup mode: ⌥-drag selects PDF text instead of drawing (Excalidraw never sees the press).
+              if (mode !== "markup" || !e.altKey || e.pointerType === "touch" || e.button !== 0) return;
+              e.stopPropagation();
+              e.preventDefault();
+              startTextSelectionDrag(e.nativeEvent);
+            }}
+            onDoubleClickCapture={(e) => {
+              const ctl = props.annotations?.controller;
+              if (!ctl || (mode !== "reading" && !(mode === "markup" && e.altKey))) return;
+              const r = e.currentTarget.getBoundingClientRect();
+              const at = { x: (e.clientX - r.left) / zoom, y: (e.clientY - r.top) / zoom };
+              const slop = 8 / zoom;
+              const hit = ctl.annotationAt(slot.page, at, slop);
+              if (hit) {
+                // Double-click an annotation (⌥ in Markup): Annotate mode with it selected.
+                e.stopPropagation();
+                e.preventDefault();
+                window.getSelection()?.removeAllRanges();
+                ctl.openAnnotation(hit.id);
+              } else if (mode === "reading" && ctl.markupElementAt(slot.page, at, slop)) {
+                window.getSelection()?.removeAllRanges();
+                ctl.setMode("markup", slot.page); // double-click Excalidraw markup: Markup on that page
+              } else if (mode === "reading") {
+                selectWordAt(e.clientX, e.clientY);
+              }
+            }}
           >
             <PdfPageCanvas
               source={props.source}

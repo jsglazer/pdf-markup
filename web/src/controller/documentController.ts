@@ -11,6 +11,7 @@ import {
   NOTE_SIZE,
   PALETTE,
   boundsOfQuads,
+  hitTest,
   sameColor,
   simplifyPath,
   type Annot,
@@ -277,7 +278,8 @@ export class DocumentController {
     }
     if (this.state.mode !== "reading") void this.flush("modeExit");
     this.inkGroup = null;
-    const annot = { ...this.state.annot, selectedId: null, textEdit: null };
+    // Annotate always starts with Select (Update003 follow-up).
+    const annot = { ...this.state.annot, selectedId: null, textEdit: null, ...(mode === "annotate" ? { tool: "select" as const } : {}) };
     this.set({ mode, activePage: mode === "markup" ? initialActivePage : null, annot });
     this.deps.transport.send({ type: "modeChanged", mode });
   }
@@ -300,6 +302,34 @@ export class DocumentController {
   }
 
   // ---- native annotations (Update002) -------------------------------------------------------------
+
+  /** Topmost annotation at `p` (displayed points) on `page`, within `slop` points. */
+  annotationAt(page: number, p: Point, slop: number): Annot | null {
+    return hitTest(this.annotationsFor(page), p, slop);
+  }
+
+  /** True when an Excalidraw markup element on `page` covers `p` (its bounds, within `slop` points). */
+  markupElementAt(page: number, p: Point, slop: number): boolean {
+    return this.elements(page).some((el) => {
+      const b = elementBounds(el);
+      return b !== null && p.x >= b.x - slop && p.x <= b.x + b.width + slop && p.y >= b.y - slop && p.y <= b.y + b.height + slop;
+    });
+  }
+
+  /** Double-click on an annotation outside Annotate mode: switch to Annotate with it selected. */
+  openAnnotation(id: string): void {
+    if (!this.state.annot.available) return;
+    if (this.state.mode !== "annotate") this.setMode("annotate", null);
+    this.setAnnotTool("select");
+    this.selectAnnot(id);
+  }
+
+  /** Right-click → Highlight / Underline on a text selection (any mode; saved into the PDF). */
+  markSelection(kind: TextMarkupKind, parts: readonly { page: number; quads: readonly Quad[] }[]): void {
+    if (!this.state.annot.available) return;
+    this.inkGroup = null;
+    for (const part of parts) this.addTextMarkup(part.page, kind, part.quads);
+  }
 
   annotationsFor(page: number): Annot[] {
     return this.annotStore?.forPage(page) ?? [];
@@ -663,4 +693,24 @@ export class DocumentController {
   private log(level: "info" | "warn" | "error", message: string): void {
     this.deps.transport.send({ type: "log", level, message });
   }
+}
+
+/** Bounds of an Excalidraw element in page points (rotation ignored), or null for deleted / malformed ones. */
+function elementBounds(el: SidecarElement): { x: number; y: number; width: number; height: number } | null {
+  const e = el as Record<string, unknown>;
+  if (e.isDeleted === true) return null;
+  const x = Number(e.x);
+  const y = Number(e.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const pts = Array.isArray(e.points) ? (e.points as unknown[]).filter((q): q is [number, number] => Array.isArray(q) && q.length >= 2) : [];
+  if (pts.length > 0) {
+    const xs = pts.map((q) => x + Number(q[0]));
+    const ys = pts.map((q) => y + Number(q[1]));
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    return { x: minX, y: minY, width: Math.max(...xs) - minX, height: Math.max(...ys) - minY };
+  }
+  const w = Number(e.width) || 0;
+  const h = Number(e.height) || 0;
+  return { x: Math.min(x, x + w), y: Math.min(y, y + h), width: Math.abs(w), height: Math.abs(h) };
 }

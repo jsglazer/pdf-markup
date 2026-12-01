@@ -6,7 +6,8 @@ import { AnnotatedPdf, AnnotationsUnavailableError, daColor } from "../src/annot
 import { createMemoryTransportPair } from "../src/bridge/transport";
 import { DocumentController } from "../src/controller/documentController";
 import { displayedToUserSpace, userSpaceToDisplayed, type PageBox, type PageRotation } from "../src/geometry/coords";
-import { FakeScheduler, fakePdfSource } from "./fixtures/fakes";
+import { element, FakeScheduler, fakePdfSource } from "./fixtures/fakes";
+import { serializeSidecar } from "../src/sidecar/schema";
 
 async function makePdf(opts: { rotateSecond?: boolean } = {}): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -250,7 +251,7 @@ describe("AnnotationStore", () => {
 });
 
 describe("DocumentController: annotate mode", () => {
-  async function boot(bytes: Uint8Array, access?: { needsGrant: boolean; startInMarkup: boolean }) {
+  async function boot(bytes: Uint8Array, access?: { needsGrant: boolean; startInMarkup: boolean }, sidecarJSON: string | null = null) {
     const pair = createMemoryTransportPair();
     const scheduler = new FakeScheduler();
     const controller = new DocumentController({
@@ -273,7 +274,7 @@ describe("DocumentController: annotate mode", () => {
       pdfURL: "pdfmarkup://app/__document__/t.pdf",
       fileName: "deck.pdf",
       sha256: "abc",
-      sidecarJSON: null,
+      sidecarJSON,
       platform: "macos",
       storageMode: "sibling",
     });
@@ -366,6 +367,48 @@ describe("DocumentController: annotate mode", () => {
     expect(wide.rect.height).toBeLessThan(box.rect.height);
     controller.beginAnnotText("freetext", 1, { x: 0, y: 0 }, box.id);
     expect(controller.getState().annot.textEdit).toMatchObject({ width: 400, at: { x: 50, y: 100 } });
+  });
+
+  it("starts Annotate on Select, and opens an annotation from another mode (double-click)", async () => {
+    const { controller } = await boot(await makePdf());
+    controller.setAnnotTool("ink");
+    controller.setMode("annotate", null);
+    expect(controller.getState().annot.tool).toBe("select");
+    controller.addTextMarkup(1, "highlight", [quadFromRect({ x: 72, y: 100, width: 100, height: 12 })]);
+    controller.setAnnotTool("ink");
+    controller.setMode("reading", null);
+    const hit = controller.annotationAt(1, { x: 80, y: 105 }, 2)!;
+    expect(hit.kind).toBe("highlight");
+    expect(controller.annotationAt(1, { x: 400, y: 400 }, 2)).toBeNull();
+    controller.openAnnotation(hit.id);
+    expect(controller.getState()).toMatchObject({ mode: "annotate", annot: { tool: "select", selectedId: hit.id } });
+  });
+
+  it("finds Excalidraw markup under a point (double-click → Markup), using points for lines", async () => {
+    const sidecar = serializeSidecar({
+      schemaVersion: 1,
+      pdf: { fileName: "deck.pdf", pageCount: 2, sha256: "abc" },
+      pages: new Map([
+        [1, [element("box", { x: 100, y: 100, width: 50, height: 20 }), element("ln", { type: "line", x: 300, y: 300, width: 40, height: 40, points: [[0, 0], [-40, 40]] })]],
+        [2, [element("gone", { x: 10, y: 10, width: 50, height: 50, isDeleted: true })]],
+      ]),
+    });
+    const { controller } = await boot(await makePdf(), undefined, sidecar);
+    expect(controller.markupElementAt(1, { x: 120, y: 110 }, 0)).toBe(true);
+    expect(controller.markupElementAt(1, { x: 120, y: 140 }, 0)).toBe(false);
+    expect(controller.markupElementAt(1, { x: 270, y: 330 }, 0)).toBe(true); // left of x: the line's points
+    expect(controller.markupElementAt(2, { x: 20, y: 20 }, 0)).toBe(false); // deleted
+    controller.setMode("markup", 1);
+    expect(controller.getState()).toMatchObject({ mode: "markup", activePage: 1 });
+  });
+
+  it("highlights / underlines a text selection from the context menu without changing mode", async () => {
+    const { controller } = await boot(await makePdf());
+    const q = [quadFromRect({ x: 10, y: 10, width: 50, height: 10 })];
+    controller.markSelection("underline", [{ page: 1, quads: q }, { page: 2, quads: q }]);
+    expect(controller.getState().mode).toBe("reading");
+    expect(controller.annotationsFor(1).map((a) => a.kind)).toEqual(["underline"]);
+    expect(controller.annotationsFor(2)).toHaveLength(1);
   });
 
   it("keeps annotate mode off, with the reason, when the PDF cannot take annotations", async () => {
