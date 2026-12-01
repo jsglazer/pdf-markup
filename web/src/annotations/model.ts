@@ -281,6 +281,14 @@ export function freeTextRect(at: Point, text: string, fontSize: number, width: n
   return { x: at.x, y: at.y, width, height: height + 2 * FREETEXT_PADDING };
 }
 
+/**
+ * A text box's width capped at the page's right edge. Boxes made by 1.0.7 (sized to their longest line)
+ * can be far wider than the page; they wrap at the edge instead of running off it.
+ */
+export function clampFreeTextWidth(x: number, width: number, pageWidth: number): number {
+  return Math.min(width, Math.max(FREETEXT_MIN_WIDTH * 2, pageWidth - x - 12));
+}
+
 /** Width for a new text box at `x` on a page `pageWidth` points wide. */
 export function newFreeTextWidth(x: number, pageWidth: number): number {
   return Math.max(FREETEXT_MIN_WIDTH * 2, Math.min(FREETEXT_DEFAULT_WIDTH, pageWidth - x - 12));

@@ -3,6 +3,7 @@ import {
   cssColor,
   FREETEXT_LINE_HEIGHT,
   FREETEXT_MIN_WIDTH,
+  clampFreeTextWidth,
   FREETEXT_PADDING,
   freeTextLines,
   hitTest,
@@ -217,27 +218,18 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
   const measure = controller.measureText;
   const inlineEdit = annot.textEdit?.kind === "freetext" && annot.textEdit.page === page ? annot.textEdit : null;
   /** What the layer draws for `a`: the live width while its resize handle is dragged. */
-  const shown = (a: Annot): Annot =>
-    resizing?.id === a.id ? { ...a, rect: { ...a.rect, width: a.rect.width + resizing.dw } } : a;
+  const shown = (a: Annot): Annot => {
+    if (resizing?.id === a.id) return { ...a, rect: { ...a.rect, width: a.rect.width + resizing.dw } };
+    if (a.kind !== "freetext") return a;
+    const width = clampFreeTextWidth(a.rect.x, a.rect.width, sizePt.width);
+    return width === a.rect.width ? a : { ...a, rect: { ...a.rect, width } };
+  };
   const previewColor = isTextMarkup(annot.tool) ? annot.colors[annot.tool as Annot["kind"]] : annot.colors.ink;
 
   return (
     <div ref={rootRef} className={`annot-layer${active ? " active" : ""}`} data-annot-page={page}>
-      {/* Highlights get their own SVG that multiply-blends as a whole with the PDF canvas below. Blending
-          inside one filtered SVG would blend with the SVG's own transparent backdrop (a filter isolates it),
-          which painted highlights as opaque boxes over the text whenever a style profile sets a page filter. */}
-      <svg className="annot-svg annot-svg-highlights" viewBox={`0 0 ${sizePt.width} ${sizePt.height}`} preserveAspectRatio="none">
-        {annots
-          .filter((a) => a.kind === "highlight")
-          .map((a) => (
-            <g key={a.id} transform={moving?.id === a.id ? `translate(${moving.dx} ${moving.dy})` : undefined}>
-              <AnnotShape a={a} />
-            </g>
-          ))}
-        {preview?.kind === "text" &&
-          annot.tool === "highlight" &&
-          preview.quads.map((q, i) => <polygon key={i} points={pts([q[0], q[1], q[3], q[2]])} fill={cssColor(previewColor)} />)}
-      </svg>
+      {/* Highlights are painted into the PDF canvas itself with a multiply blend (PdfPageCanvas), not here:
+          a CSS blend across the canvas's composited layer drew opaque boxes over the text in the app. */}
       <svg className="annot-svg" viewBox={`0 0 ${sizePt.width} ${sizePt.height}`} preserveAspectRatio="none">
         {annots
           .filter((a) => a.kind !== "highlight" && a.id !== inlineEdit?.id)
@@ -274,7 +266,6 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
               </g>
             ))}
         {preview?.kind === "text" &&
-          annot.tool !== "highlight" &&
           preview.quads.map((q, i) => (
             <polygon key={i} points={pts([q[0], q[1], q[3], q[2]])} fill={cssColor(previewColor, 0.35)} />
           ))}

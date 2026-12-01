@@ -1,7 +1,7 @@
 import { degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { AnnotationStore } from "../src/annotations/annotationStore";
-import { boundsOfQuads, freeTextRect, hitTest, lineStrip, mergeLineRects, newFreeTextWidth, quadFromRect, wrapText, type Annot } from "../src/annotations/model";
+import { boundsOfQuads, clampFreeTextWidth, freeTextRect, hitTest, lineStrip, mergeLineRects, newFreeTextWidth, quadFromRect, wrapText, type Annot } from "../src/annotations/model";
 import { AnnotatedPdf, AnnotationsUnavailableError, daColor } from "../src/annotations/pdfAnnotations";
 import { createMemoryTransportPair } from "../src/bridge/transport";
 import { DocumentController } from "../src/controller/documentController";
@@ -357,12 +357,15 @@ describe("DocumentController: annotate mode", () => {
     const box = controller.annotationsFor(1).find((a) => a.kind === "freetext")!;
     expect(box.rect.width).toBe(edit.width);
     expect(box.rect.height).toBeGreaterThan(3 * (box.fontSize ?? 14));
+    controller.resizeFreeText(box.id, 400); // past the page edge: capped there
+    expect(controller.annotation(box.id)!.rect.width).toBe(edit.width);
+    controller.moveAnnot(box.id, -450, 0);
     controller.resizeFreeText(box.id, 400);
     const wide = controller.annotation(box.id)!;
     expect(wide.rect.width).toBe(400);
     expect(wide.rect.height).toBeLessThan(box.rect.height);
     controller.beginAnnotText("freetext", 1, { x: 0, y: 0 }, box.id);
-    expect(controller.getState().annot.textEdit).toMatchObject({ width: 400, at: { x: 500, y: 100 } });
+    expect(controller.getState().annot.textEdit).toMatchObject({ width: 400, at: { x: 50, y: 100 } });
   });
 
   it("keeps annotate mode off, with the reason, when the PDF cannot take annotations", async () => {
@@ -391,6 +394,11 @@ describe("text box wrapping (Update003)", () => {
     expect(wrapText("aa\n\nbb", 100, 10, mono)).toEqual(["aa", "", "bb"]);
     expect(wrapText("abcdefghij", 20, 10, mono)).toEqual(["abcd", "efgh", "ij"]);
     expect(wrapText("fits exactly", 60, 10, mono)).toEqual(["fits exactly"]);
+  });
+
+  it("caps over-wide boxes (1.0.7 sized them to their longest line) at the page edge", () => {
+    expect(clampFreeTextWidth(85, 1003, 612)).toBe(612 - 85 - 12);
+    expect(clampFreeTextWidth(85, 200, 612)).toBe(200);
   });
 
   it("sizes the box to the wrapped lines", () => {

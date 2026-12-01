@@ -56,7 +56,6 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 /* Native PDF annotations (Update002): drawn above the PDF canvas, below the Excalidraw layers. */
 .annot-layer { position: absolute; inset: 0; pointer-events: none; }
 .annot-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; filter: var(--page-filter); }
-.annot-svg-highlights { mix-blend-mode: multiply; }
 .annot-freetext { font-family: Helvetica, Arial, sans-serif; white-space: pre; }
 .annot-resize-handle { fill: var(--accent); stroke: white; stroke-width: 1px; vector-effect: non-scaling-stroke; }
 /* A text box edited in place (Update003): Helvetica like the box itself, wrapped at the box width. */

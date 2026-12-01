@@ -4,6 +4,7 @@ import {
   freeTextRect,
   FREETEXT_MIN_WIDTH,
   newFreeTextWidth,
+  clampFreeTextWidth,
   INK_WIDTHS,
   inkBounds,
   isTextMarkup,
@@ -435,7 +436,7 @@ export class DocumentController {
     const existing = id ? this.annotStore?.get(id) : undefined;
     const text = existing?.contents ?? "";
     const pageWidth = this.state.pageSizes[page - 1]?.width ?? at.x + 240;
-    const width = existing ? existing.rect.width : newFreeTextWidth(at.x, pageWidth);
+    const width = existing ? clampFreeTextWidth(existing.rect.x, existing.rect.width, pageWidth) : newFreeTextWidth(at.x, pageWidth);
     this.patchAnnot({ textEdit: { kind, page, at: existing ? { x: existing.rect.x, y: existing.rect.y } : at, id, text, width } });
   }
 
@@ -443,7 +444,8 @@ export class DocumentController {
   resizeFreeText(id: string, width: number): void {
     const a = this.annotStore?.get(id);
     if (!a || a.kind !== "freetext") return;
-    const w = Math.max(FREETEXT_MIN_WIDTH, width);
+    const pageWidth = this.state.pageSizes[a.page - 1]?.width ?? Infinity;
+    const w = clampFreeTextWidth(a.rect.x, Math.max(FREETEXT_MIN_WIDTH, width), pageWidth);
     if (Math.abs(w - a.rect.width) < 0.5) return;
     this.annotStore?.update(id, { rect: freeTextRect({ x: a.rect.x, y: a.rect.y }, a.contents, a.fontSize ?? this.state.annot.textSize, w, this.measureText) });
   }

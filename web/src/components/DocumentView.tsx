@@ -81,6 +81,14 @@ export function DocumentView(props: DocumentViewProps) {
               sizePt={sizePt}
               zoom={zoom}
               devicePixelRatio={props.devicePixelRatio}
+              highlights={
+                props.annotations
+                  ? props.annotations.controller
+                      .annotationsFor(slot.page)
+                      .filter((a) => a.kind === "highlight")
+                      .map((a) => ({ quads: a.quads ?? [], color: a.color, opacity: a.opacity }))
+                  : undefined
+              }
             />
             {props.annotations && (
               <AnnotationLayer
