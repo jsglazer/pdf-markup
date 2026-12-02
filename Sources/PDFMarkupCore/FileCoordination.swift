@@ -30,7 +30,25 @@ public extension FileCoordinating {
 }
 
 /// The file presenter that makes a sidecar a related item of its PDF (see `FileCoordinating`).
-final class RelatedItemPresenter: NSObject, NSFilePresenter, @unchecked Sendable {
+/// `primaryPresentedItemURL` exists only on macOS (it serves the macOS App Sandbox); on iOS there is no
+/// related-item mechanism, so `with` runs `body` without a presenter (a plain coordinated access).
+enum RelatedItemPresenter {
+    /// Runs `body` with the presenter registered, so the sandbox extends the PDF's access to `item`.
+    static func with<T>(item: URL, primary: URL?, _ body: (NSFilePresenter?) throws -> T) rethrows -> T {
+        #if os(macOS)
+        guard let primary else { return try body(nil) }
+        let presenter = MacRelatedItemPresenter(item: item, primary: primary)
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer { NSFileCoordinator.removeFilePresenter(presenter) }
+        return try body(presenter)
+        #else
+        return try body(nil)
+        #endif
+    }
+}
+
+#if os(macOS)
+final class MacRelatedItemPresenter: NSObject, NSFilePresenter, @unchecked Sendable {
     let presentedItemURL: URL?
     let primaryPresentedItemURL: URL?
     let presentedItemOperationQueue = OperationQueue()
@@ -39,16 +57,8 @@ final class RelatedItemPresenter: NSObject, NSFilePresenter, @unchecked Sendable
         presentedItemURL = item
         primaryPresentedItemURL = primary
     }
-
-    /// Runs `body` with the presenter registered, so the sandbox extends the PDF's access to `item`.
-    static func with<T>(item: URL, primary: URL?, _ body: (NSFilePresenter?) throws -> T) rethrows -> T {
-        guard let primary else { return try body(nil) }
-        let presenter = RelatedItemPresenter(item: item, primary: primary)
-        NSFileCoordinator.addFilePresenter(presenter)
-        defer { NSFileCoordinator.removeFilePresenter(presenter) }
-        return try body(presenter)
-    }
 }
+#endif
 
 public struct CoordinatedFileIO: FileCoordinating {
     public init() {}
