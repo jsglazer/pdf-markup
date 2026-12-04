@@ -65,6 +65,8 @@ struct PDFMarkupApp: App {
                 Divider()
                 DSStyleProfileMenu(store: PDFStyle.store)
             }
+            // File ▸ Print… (⌘P) for the document in the key window (Update005).
+            PrintCommands()
         }
         #endif
 

@@ -9,7 +9,8 @@ public enum BridgeProtocol {
     /// v2 (Update002): `savePdf` / `pdfSaveResult` for native annotations written into the PDF.
     /// v3 (Update003): `markupAccess` / `enterMarkup` / `requestMarkupGrant` / `modeChanged` — the folder
     /// prompt waits until Markup is chosen.
-    public static let version = 3
+    /// v4 (Update005): `requestPrint` / `printReady` / `printFailed` — printing the marked-up document.
+    public static let version = 4
     /// Name of the WKScriptMessageHandler the web core posts to.
     public static let handlerName = "pdfMarkupBridge"
     /// JavaScript entry point the native side calls with one JSON string argument.
@@ -55,6 +56,8 @@ public enum NativeToWebMessage: Equatable, Sendable {
     case flushRequest(requestId: String, reason: FlushReason)
     case reloadScene(sidecarJSON: String)
     case requestExport
+    /// Print (Update005): the web core flattens the document as for export and answers `printReady`.
+    case requestPrint
     /// Answer to `savePdf`.
     case pdfSaveResult(requestId: String, ok: Bool, error: String?)
     /// Sent right after `openDocument`. `needsGrant`: entering Markup first sends `requestMarkupGrant`.
@@ -74,6 +77,9 @@ public enum WebToNativeMessage: Equatable, Sendable {
     /// Web → native only: the flattened export. (Native → web PDF bytes use the scheme handler.)
     case exportReady(fileName: String, pdfBase64: String)
     case exportFailed(message: String)
+    /// Print (Update005): the same flattened PDF as `exportReady`, for the system print dialog.
+    case printReady(fileName: String, pdfBase64: String)
+    case printFailed(message: String)
     /// Native annotations: the whole annotated PDF, written in place over the original file.
     case savePdf(requestId: String, pdfBase64: String)
     /// Markup was chosen for a PDF whose folder is not granted (iOS): the shell opens the folder picker.
@@ -121,6 +127,8 @@ extension NativeToWebMessage: Codable {
             self = try .reloadScene(sidecarJSON: c.decode(String.self, forKey: .sidecarJSON))
         case "requestExport":
             self = .requestExport
+        case "requestPrint":
+            self = .requestPrint
         case "pdfSaveResult":
             self = try .pdfSaveResult(
                 requestId: c.decode(String.self, forKey: .requestId),
@@ -162,6 +170,8 @@ extension NativeToWebMessage: Codable {
             try c.encode(sidecarJSON, forKey: .sidecarJSON)
         case .requestExport:
             try c.encode("requestExport", forKey: .type)
+        case .requestPrint:
+            try c.encode("requestPrint", forKey: .type)
         case let .pdfSaveResult(requestId, ok, error):
             try c.encode("pdfSaveResult", forKey: .type)
             try c.encode(requestId, forKey: .requestId)
@@ -198,6 +208,10 @@ extension WebToNativeMessage: Codable {
             self = try .exportReady(fileName: c.decode(String.self, forKey: .fileName), pdfBase64: c.decode(String.self, forKey: .pdfBase64))
         case "exportFailed":
             self = try .exportFailed(message: c.decode(String.self, forKey: .message))
+        case "printReady":
+            self = try .printReady(fileName: c.decode(String.self, forKey: .fileName), pdfBase64: c.decode(String.self, forKey: .pdfBase64))
+        case "printFailed":
+            self = try .printFailed(message: c.decode(String.self, forKey: .message))
         case "savePdf":
             self = try .savePdf(requestId: c.decode(String.self, forKey: .requestId), pdfBase64: c.decode(String.self, forKey: .pdfBase64))
         case "requestMarkupGrant":
@@ -234,6 +248,13 @@ extension WebToNativeMessage: Codable {
             try c.encode(pdfBase64, forKey: .pdfBase64)
         case let .exportFailed(message):
             try c.encode("exportFailed", forKey: .type)
+            try c.encode(message, forKey: .message)
+        case let .printReady(fileName, pdfBase64):
+            try c.encode("printReady", forKey: .type)
+            try c.encode(fileName, forKey: .fileName)
+            try c.encode(pdfBase64, forKey: .pdfBase64)
+        case let .printFailed(message):
+            try c.encode("printFailed", forKey: .type)
             try c.encode(message, forKey: .message)
         case let .savePdf(requestId, pdfBase64):
             try c.encode("savePdf", forKey: .type)

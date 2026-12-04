@@ -22,6 +22,8 @@ final class DocumentModel {
     let pdfURL: URL
     private(set) var phase: Phase = .loading
     private(set) var exportedFile: URL?
+    /// Print (Update005): the web core is flattening the document, or the print dialog is open.
+    private(set) var isPrinting = false
     var alertMessage: String?
     /// iOS: Markup was chosen for a PDF whose folder is not granted; the screen opens the folder picker.
     var onMarkupNeedsFolder: (() -> Void)?
@@ -93,6 +95,11 @@ final class DocumentModel {
             controller.onMarkupGrantRequested = { [weak self] in self?.onMarkupNeedsFolder?() }
             controller.onExportReady = { [weak self] name, bytes in self?.exportReady(fileName: name, bytes: bytes) }
             controller.onExportFailed = { [weak self] message in self?.alertMessage = "Export failed: \(message)" }
+            controller.onPrintReady = { [weak self] name, bytes in self?.printReady(fileName: name, bytes: bytes) }
+            controller.onPrintFailed = { [weak self] message in
+                self?.isPrinting = false
+                self?.alertMessage = "Could not print: \(message)"
+            }
             controller.onNotice = { [weak self] message in self?.alertMessage = message }
             controller.onPDFSaved = { [weak self] bytes in self?.schemeHandler.replace(pdfAt: pdfURLForWeb, with: bytes) }
             controller.onFatalError = { [weak self] message in self?.phase = .failed(message) }
@@ -171,6 +178,27 @@ final class DocumentModel {
             exportedFile = url
         } catch {
             alertMessage = "Could not prepare the export: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Print (Update005)
+
+    /// File ▸ Print… (⌘P on Mac). The web core's own Print button and ⌘P ask for `printReady` directly;
+    /// both paths end in `printReady`, and a request while one is under way is ignored.
+    func requestPrint() {
+        guard phase == .ready, !isPrinting else { return }
+        controller?.requestPrint()
+    }
+
+    /// The flattened PDF (markup drawn in, native annotations kept) goes to the system print dialog.
+    /// Printed from memory: no file is written and the original PDF is never touched.
+    private func printReady(fileName: String, bytes: Data) {
+        guard !isPrinting, !isClosed else { return }
+        isPrinting = true
+        let jobName = ExportFileName.sanitized(fileName)
+        DocumentPrinter.print(bytes, jobName: jobName, from: webView) { [weak self] error in
+            self?.isPrinting = false
+            if let error { self?.alertMessage = "Could not print: \(error)" }
         }
     }
 

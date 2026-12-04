@@ -30,6 +30,9 @@ public final class DocumentBridgeController {
     /// Called on main for exports, logs and storage-mode changes; set by the app shell.
     public var onExportReady: ((String, Data) -> Void)?
     public var onExportFailed: ((String) -> Void)?
+    /// Print (Update005): the flattened PDF for the system print dialog, or why it could not be made.
+    public var onPrintReady: ((String, Data) -> Void)?
+    public var onPrintFailed: ((String) -> Void)?
     /// The annotated PDF was written over the original; the shell serves these bytes from now on.
     public var onPDFSaved: ((Data) -> Void)?
     public var onLog: ((BridgeLogLevel, String) -> Void)?
@@ -176,6 +179,14 @@ public final class DocumentBridgeController {
             }
         case let .exportFailed(message):
             onExportFailed?(message)
+        case let .printReady(fileName, pdfBase64):
+            if let data = Data(base64Encoded: pdfBase64) {
+                onPrintReady?(fileName, data)
+            } else {
+                onPrintFailed?("print payload was not valid base64")
+            }
+        case let .printFailed(message):
+            onPrintFailed?(message)
         case .requestMarkupGrant:
             if markupNeedsGrant { onMarkupGrantRequested?() } else { transport.send(.enterMarkup) }
         case let .modeChanged(mode):
@@ -283,6 +294,12 @@ public final class DocumentBridgeController {
 
     public func requestExport() {
         transport.send(.requestExport)
+    }
+
+    /// Print (Update005): ask the web core for the flattened PDF; it answers `printReady` / `printFailed`.
+    public func requestPrint() {
+        guard webIsReady, !isClosed else { return }
+        transport.send(.requestPrint)
     }
 }
 

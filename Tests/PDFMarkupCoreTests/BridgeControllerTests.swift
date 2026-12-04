@@ -39,7 +39,7 @@ struct BridgeControllerTests {
     }
 
     @Test func readyOpensTheDocumentWithASchemeURLNotBytes() async throws {
-        try transport.receiveFromWeb(json: #"{"type":"ready","protocolVersion":3}"#)
+        try transport.receiveFromWeb(json: #"{"type":"ready","protocolVersion":4}"#)
         await controller.drainIO()
         #expect(transport.sent == [
             .openDocument(pdfURL: "pdfmarkup://app/__document__/t.pdf", fileName: "deck.pdf", sha256: "s1", sidecarJSON: nil, platform: .ios, storageMode: .sibling),
@@ -154,5 +154,23 @@ struct BridgeControllerTests {
         transport.receiveFromWeb(.exportReady(fileName: "deck-marked.pdf", pdfBase64: Data("%PDF-1.7".utf8).base64EncodedString()))
         #expect(exported?.0 == "deck-marked.pdf")
         #expect(exported?.1 == Data("%PDF-1.7".utf8))
+    }
+
+    @Test func printRequestWaitsForReadyAndPayloadIsDecoded() throws {
+        controller.requestPrint()
+        #expect(!transport.sent.contains(.requestPrint))
+        transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
+        controller.requestPrint()
+        #expect(transport.sent.contains(.requestPrint))
+
+        var printed: (String, Data)?
+        var failure: String?
+        controller.onPrintReady = { printed = ($0, $1) }
+        controller.onPrintFailed = { failure = $0 }
+        transport.receiveFromWeb(.printReady(fileName: "deck-marked.pdf", pdfBase64: Data("%PDF-1.7".utf8).base64EncodedString()))
+        #expect(printed?.0 == "deck-marked.pdf")
+        #expect(printed?.1 == Data("%PDF-1.7".utf8))
+        transport.receiveFromWeb(.printReady(fileName: "x.pdf", pdfBase64: "%%%"))
+        #expect(failure == "print payload was not valid base64")
     }
 }

@@ -7,6 +7,7 @@
     { "type": "flushRequest", "requestId": "flush-1", "reason": "background" },
     { "type": "reloadScene", "sidecarJSON": "{\"schemaVersion\":1,\"pages\":{}}" },
     { "type": "requestExport" },
+    { "type": "requestPrint" },
     { "type": "pdfSaveResult", "requestId": "pdf-1", "ok": true, "error": null },
     { "type": "pdfSaveResult", "requestId": "pdf-2", "ok": false, "error": "The PDF changed on disk" },
     { "type": "markupAccess", "needsGrant": true, "startInMarkup": false },
@@ -14,12 +15,14 @@
     { "type": "enterMarkup" }
   ],
   "webToNative": [
-    { "type": "ready", "protocolVersion": 3 },
+    { "type": "ready", "protocolVersion": 4 },
     { "type": "saveScene", "requestId": "save-1", "sidecarJSON": "{\"schemaVersion\":1}" },
     { "type": "dirtyChanged", "dirty": true },
     { "type": "flushComplete", "requestId": "flush-1", "saved": false },
     { "type": "exportReady", "fileName": "deck-marked.pdf", "pdfBase64": "JVBERi0=" },
     { "type": "exportFailed", "message": "boom" },
+    { "type": "printReady", "fileName": "deck-marked.pdf", "pdfBase64": "JVBERi0=" },
+    { "type": "printFailed", "message": "boom" },
     { "type": "savePdf", "requestId": "pdf-1", "pdfBase64": "JVBERi0=" },
     { "type": "requestMarkupGrant" },
     { "type": "modeChanged", "mode": "markup" },

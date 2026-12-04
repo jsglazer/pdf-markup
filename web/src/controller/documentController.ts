@@ -118,6 +118,8 @@ export interface ControllerState {
   pageSizes: readonly Size[];
   warnings: string[];
   exporting: boolean;
+  /** Print (Update005): the flattened PDF is being prepared for the system print dialog. */
+  printing: boolean;
   /** Bumped when the scene is replaced from disk, so the live instance remounts with fresh data. */
   sceneEpoch: number;
   /** The single selected element in the live editor, when it is an equation or Markdown note. */
@@ -160,6 +162,7 @@ const INITIAL: ControllerState = {
   pageSizes: [],
   warnings: [],
   exporting: false,
+  printing: false,
   sceneEpoch: 0,
   selectedRich: null,
   canInsertRich: false,
@@ -594,6 +597,9 @@ export class DocumentController {
       case "requestExport":
         await this.exportFlattened();
         return;
+      case "requestPrint":
+        await this.print();
+        return;
       case "markupAccess":
         this.set({ markupNeedsGrant: message.needsGrant });
         if (message.startInMarkup) {
@@ -717,18 +723,10 @@ export class DocumentController {
   // ---- export (D9) --------------------------------------------------------------------------------
 
   async exportFlattened(): Promise<void> {
-    if (!this.source || !this.store || this.state.exporting) return;
+    if (!this.source || !this.store || this.state.exporting || this.state.printing) return;
     this.set({ exporting: true });
     try {
-      await this.flush("manual");
-      // With native annotations the display copy has them stripped: export the real file instead.
-      const original = this.annotated && this.annotStore ? await this.annotated.save(this.annotStore.all, this.state.outlineEditable ? this.state.outline : undefined) : await this.source.getData();
-      const pages = new Map<number, readonly SidecarElement[]>();
-      for (let p = 1; p <= this.state.pageSizes.length; p++) {
-        const els = this.store.elements(p);
-        if (els.length > 0) pages.set(p, els);
-      }
-      const { bytes } = await flattenPdf(original, pages, this.deps.rasterize);
+      const bytes = await this.flattenedBytes();
       this.deps.transport.send({
         type: "exportReady",
         fileName: markedFileName(this.state.fileName),
@@ -739,6 +737,44 @@ export class DocumentController {
     } finally {
       this.set({ exporting: false });
     }
+  }
+
+  /**
+   * Print (Update005): the same flattened PDF as export (Excalidraw markup drawn in, native annotations
+   * kept), handed to the shell, which opens the system print dialog. Never changes the original PDF.
+   */
+  async print(): Promise<void> {
+    if (!this.source || !this.store || this.state.exporting || this.state.printing) return;
+    this.set({ printing: true });
+    try {
+      const bytes = await this.flattenedBytes();
+      this.deps.transport.send({
+        type: "printReady",
+        fileName: markedFileName(this.state.fileName),
+        pdfBase64: bytesToBase64(bytes),
+      });
+    } catch (error) {
+      this.deps.transport.send({ type: "printFailed", message: (error as Error).message });
+    } finally {
+      this.set({ printing: false });
+    }
+  }
+
+  /** Flushes pending markup, then flattens it over the PDF (with its native annotations and outline). */
+  private async flattenedBytes(): Promise<Uint8Array> {
+    const source = this.source;
+    const store = this.store;
+    if (!source || !store) throw new Error("no document is open");
+    await this.flush("manual");
+    // With native annotations the display copy has them stripped: flatten the real file instead.
+    const original = this.annotated && this.annotStore ? await this.annotated.save(this.annotStore.all, this.state.outlineEditable ? this.state.outline : undefined) : await source.getData();
+    const pages = new Map<number, readonly SidecarElement[]>();
+    for (let p = 1; p <= this.state.pageSizes.length; p++) {
+      const els = store.elements(p);
+      if (els.length > 0) pages.set(p, els);
+    }
+    const { bytes } = await flattenPdf(original, pages, this.deps.rasterize);
+    return bytes;
   }
 
   private log(level: "info" | "warn" | "error", message: string): void {

@@ -142,6 +142,18 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
     return () => window.removeEventListener("keydown", onKey);
   }, [controller, currentPage, outlineEditable]);
 
+  // ⌘P: print the document with its markup and annotations (Update005). Works in every mode, also while
+  // typing in a dialog, so the browser's own print of the web view never runs.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "p" || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      void controller.print();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [controller]);
+
   const sidebarNavigate = useCallback(
     (page: number, y?: number) => {
       goTo(page, y);
@@ -166,6 +178,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         currentPage={currentPage}
         pageCount={state.pageSizes.length}
         exporting={state.exporting}
+        printing={state.printing}
         onToggleMode={() =>
           controller.setMode(state.mode === "markup" ? "reading" : "markup", state.mode === "markup" ? null : currentPage)
         }
@@ -174,6 +187,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         onGoTo={goTo}
         onZoom={(kind) => setZoomCommand((prev) => ({ kind, nonce: (prev?.nonce ?? 0) + 1 }))}
         onExport={() => void controller.exportFlattened()}
+        onPrint={() => void controller.print()}
         rich={
           state.mode === "markup" && !state.readOnly
             ? { editing: state.selectedRich?.kind ?? null, enabled: state.canInsertRich }

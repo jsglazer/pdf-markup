@@ -71,6 +71,9 @@ struct DocumentScreen: View {
                 }
             }
             .exportPresenter(file: Binding(get: { model.exportedFile }, set: { if $0 == nil { model.finishedSharingExport() } }))
+            #if os(macOS)
+            .focusedSceneValue(\.printDocument, PrintDocumentAction { model.requestPrint() })
+            #endif
             .alert("Problem", isPresented: Binding(get: { model.alertMessage != nil }, set: { if !$0 { model.alertMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {

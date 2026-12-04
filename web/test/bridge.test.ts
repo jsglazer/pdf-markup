@@ -63,12 +63,24 @@ describe("DocumentController over an in-memory transport (no WKWebView)", () => 
   it("sends ready, opens the document and starts in reading mode with no live page", async () => {
     const { pair, controller } = boot();
     await settle();
-    expect(pair.native.sent[0]).toEqual({ type: "ready", protocolVersion: 3 });
+    expect(pair.native.sent[0]).toEqual({ type: "ready", protocolVersion: 4 });
     const s = controller.getState();
     expect(s.phase).toBe("ready");
     expect(s.pageSizes).toHaveLength(100);
     expect(s.mode).toBe("reading");
     expect(s.activePage).toBeNull();
+  });
+
+  it("answers requestPrint with printReady or printFailed, never with an export message", async () => {
+    const { pair, controller } = boot();
+    await settle();
+    pair.native.deliver({ type: "requestPrint" });
+    for (let i = 0; i < 20 && !pair.native.sent.some((m) => m.type === "printReady" || m.type === "printFailed"); i++) await settle();
+    const types = pair.native.sent.map((m) => m.type);
+    expect(types.some((t) => t === "printReady" || t === "printFailed")).toBe(true);
+    expect(types).not.toContain("exportReady");
+    expect(types).not.toContain("exportFailed");
+    expect(controller.getState().printing).toBe(false);
   });
 
   it("flushes the leaving page on page switch and reports dirty state to native", async () => {

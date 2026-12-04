@@ -11,6 +11,8 @@ interface Props {
   currentPage: number;
   pageCount: number;
   exporting: boolean;
+  /** Print (Update005): the flattened PDF is being prepared for the print dialog. */
+  printing: boolean;
   onToggleMode: () => void;
   /** Annotate mode (native PDF annotations). `annotateDisabledReason` non-null → button disabled. */
   onToggleAnnotate: () => void;
@@ -18,6 +20,7 @@ interface Props {
   onGoTo: (page: number) => void;
   onZoom: (kind: "in" | "out" | "fit") => void;
   onExport: () => void;
+  onPrint: () => void;
   /** null = hidden (not in markup mode). `editing` = kind of the selected equation / note, if any. */
   rich: { editing: "equation" | "markdown" | null; enabled: boolean } | null;
   onRich: (kind: "equation" | "markdown") => void;
@@ -124,8 +127,16 @@ export function Toolbar(p: Props) {
       >
         {p.mode === "markup" ? "Done" : "Markup"}
       </button>
-      <button type="button" onClick={p.onExport} disabled={p.exporting}>
+      <button type="button" onClick={p.onExport} disabled={p.exporting || p.printing}>
         {p.exporting ? "Exporting…" : "Export"}
+      </button>
+      <button
+        type="button"
+        onClick={p.onPrint}
+        disabled={p.exporting || p.printing}
+        title="Print the document with its markup and annotations (⌘P)"
+      >
+        {p.printing ? "Preparing…" : "Print"}
       </button>
     </div>
   );

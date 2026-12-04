@@ -10,7 +10,8 @@
  */
 
 /** v2 (Update002): savePdf / pdfSaveResult. v3 (Update003): markupAccess, enterMarkup, requestMarkupGrant, modeChanged. */
-export const BRIDGE_PROTOCOL_VERSION = 3;
+/** v4 (Update005): requestPrint / printReady / printFailed. */
+export const BRIDGE_PROTOCOL_VERSION = 4;
 
 /** Where the sidecar lives: always next to the PDF since 1.0.11 (the on-device "fallback" store was removed). */
 export type StorageMode = "sibling";
@@ -55,6 +56,11 @@ export interface RequestExportMessage {
   type: "requestExport";
 }
 
+/** Print (Update005): flatten the document as for export and answer printReady / printFailed. */
+export interface RequestPrintMessage {
+  type: "requestPrint";
+}
+
 /** Answer to savePdf: the coordinated write of the annotated PDF over the original file. */
 export interface PdfSaveResultMessage {
   type: "pdfSaveResult";
@@ -87,6 +93,7 @@ export type NativeToWebMessage =
   | FlushRequestMessage
   | ReloadSceneMessage
   | RequestExportMessage
+  | RequestPrintMessage
   | PdfSaveResultMessage;
 
 // ---- Web → Native -------------------------------------------------------------------------------
@@ -126,6 +133,18 @@ export interface ExportFailedMessage {
   message: string;
 }
 
+/** Print (Update005): the same flattened PDF as exportReady, handed to the system print dialog. */
+export interface PrintReadyMessage {
+  type: "printReady";
+  fileName: string;
+  pdfBase64: string;
+}
+
+export interface PrintFailedMessage {
+  type: "printFailed";
+  message: string;
+}
+
 /** Native annotations (Update002): the whole annotated PDF, to be written in place over the original. */
 export interface SavePdfMessage {
   type: "savePdf";
@@ -159,6 +178,8 @@ export type WebToNativeMessage =
   | FlushCompleteMessage
   | ExportReadyMessage
   | ExportFailedMessage
+  | PrintReadyMessage
+  | PrintFailedMessage
   | SavePdfMessage
   | RequestMarkupGrantMessage
   | ModeChangedMessage
@@ -222,6 +243,8 @@ export function decodeNativeMessage(raw: unknown): NativeToWebMessage {
       break;
     case "requestExport":
       return { type: "requestExport" };
+    case "requestPrint":
+      return { type: "requestPrint" };
     case "markupAccess":
       if (typeof m.needsGrant === "boolean" && typeof m.startInMarkup === "boolean") {
         return { type: "markupAccess", needsGrant: m.needsGrant, startInMarkup: m.startInMarkup };
@@ -269,6 +292,14 @@ export function decodeWebMessage(raw: unknown): WebToNativeMessage {
       break;
     case "exportFailed":
       if (isStr(m.message)) return { type: "exportFailed", message: m.message };
+      break;
+    case "printReady":
+      if (isStr(m.fileName) && isStr(m.pdfBase64)) {
+        return { type: "printReady", fileName: m.fileName, pdfBase64: m.pdfBase64 };
+      }
+      break;
+    case "printFailed":
+      if (isStr(m.message)) return { type: "printFailed", message: m.message };
       break;
     case "savePdf":
       if (isStr(m.requestId) && isStr(m.pdfBase64)) return { type: "savePdf", requestId: m.requestId, pdfBase64: m.pdfBase64 };

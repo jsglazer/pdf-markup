@@ -22,6 +22,10 @@ export function startBrowserHarness(native: MemoryTransportPair["native"]): void
       a.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
       a.download = m.fileName;
       a.click();
+    } else if (m.type === "printReady") {
+      // The browser stand-in for the native print dialog: open the flattened PDF in a new tab.
+      const bytes = Uint8Array.from(atob(m.pdfBase64), (c) => c.charCodeAt(0));
+      window.open(URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })), "_blank");
     } else if (m.type === "log") {
       console.info(`[web ${m.level}]`, m.message);
     }

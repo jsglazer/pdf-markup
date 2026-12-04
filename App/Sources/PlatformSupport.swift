@@ -4,6 +4,7 @@ import WebKit
 import UIKit
 #else
 import AppKit
+import PDFKit
 #endif
 
 #if os(iOS)
@@ -108,3 +109,107 @@ struct IdentifiedURL: Identifiable {
     let url: URL
     var id: String { url.absoluteString }
 }
+
+/// Print (Update005): hands a flattened PDF to the system print dialog. The completion runs on main with
+/// nil when the dialog closed (printed or cancelled) or a message when printing could not start.
+@MainActor
+enum DocumentPrinter {
+    #if os(iOS)
+    static func print(_ pdf: Data, jobName: String, from view: UIView?, completion: @escaping @MainActor (String?) -> Void) {
+        guard UIPrintInteractionController.canPrint(pdf) else {
+            completion("this PDF cannot be printed")
+            return
+        }
+        let printer = UIPrintInteractionController.shared
+        let info = UIPrintInfo.printInfo()
+        info.jobName = jobName
+        info.outputType = .general
+        printer.printInfo = info
+        printer.printingItem = pdf
+        let done: UIPrintInteractionController.CompletionHandler = { _, _, error in
+            MainActor.assumeIsolated { completion(error?.localizedDescription) }
+        }
+        // iPad: anchor the print options popover to the top-right of the document (where the toolbar's
+        // Print button is); iPhone presents it as a sheet.
+        if let view, UIDevice.current.userInterfaceIdiom == .pad {
+            let anchor = CGRect(x: view.bounds.maxX - 60, y: view.bounds.minY, width: 44, height: 44)
+            printer.present(from: anchor, in: view, animated: true, completionHandler: done)
+        } else {
+            printer.present(animated: true, completionHandler: done)
+        }
+    }
+    #else
+    static func print(_ pdf: Data, jobName: String, from view: NSView?, completion: @escaping @MainActor (String?) -> Void) {
+        guard let document = PDFDocument(data: pdf) else {
+            completion("the PDF could not be read for printing")
+            return
+        }
+        let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo()
+        info.jobDisposition = .spool
+        guard let operation = document.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else {
+            completion("the PDF could not be printed")
+            return
+        }
+        operation.jobTitle = jobName
+        operation.showsPrintPanel = true
+        operation.showsProgressPanel = true
+        operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsScaling, .showsPreview, .showsCopies, .showsPageRange])
+        if let window = view?.window {
+            let delegate = PrintSheetDelegate(completion: completion)
+            operation.runModal(for: window, delegate: delegate, didRun: #selector(PrintSheetDelegate.printOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
+        } else {
+            operation.run()
+            completion(nil)
+        }
+    }
+    #endif
+}
+
+#if os(macOS)
+/// Receives the end of the print sheet and keeps itself alive until then.
+@MainActor
+private final class PrintSheetDelegate: NSObject {
+    private static var active: Set<PrintSheetDelegate> = []
+    private let completion: @MainActor (String?) -> Void
+
+    init(completion: @escaping @MainActor (String?) -> Void) {
+        self.completion = completion
+        super.init()
+        Self.active.insert(self)
+    }
+
+    @objc func printOperationDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        Self.active.remove(self)
+        completion(nil)
+    }
+}
+
+/// File ▸ Print… reaches the document showing in the key window through this focused value.
+struct PrintDocumentAction {
+    let run: @MainActor () -> Void
+}
+
+struct PrintDocumentKey: FocusedValueKey {
+    typealias Value = PrintDocumentAction
+}
+
+extension FocusedValues {
+    var printDocument: PrintDocumentAction? {
+        get { self[PrintDocumentKey.self] }
+        set { self[PrintDocumentKey.self] = newValue }
+    }
+}
+
+/// File ▸ Print… (⌘P), replacing the system's item: prints the document in the key window.
+struct PrintCommands: Commands {
+    @FocusedValue(\.printDocument) private var printDocument
+
+    var body: some Commands {
+        CommandGroup(replacing: .printItem) {
+            Button("Print…") { printDocument?.run() }
+                .keyboardShortcut("p", modifiers: .command)
+                .disabled(printDocument == nil)
+        }
+    }
+}
+#endif
