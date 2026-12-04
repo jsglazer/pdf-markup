@@ -65,10 +65,11 @@ struct PDFMarkupApp: App {
                 Divider()
                 DSStyleProfileMenu(store: PDFStyle.store)
             }
-            // File ▸ Print… (⌘P) for the document in the key window (Update005).
-            PrintCommands()
         }
         #endif
+        // File ▸ Print… (⌘P, Update005) and Edit ▸ Find (⌘F / ⌘G / ⇧⌘G, Update006) for the document in the
+        // key window, on Mac and on iPad with a keyboard.
+        .commands { DocumentCommands() }
 
         #if os(macOS)
         // Settings ▸ Style: Follow shared style, and one light and one dark profile.

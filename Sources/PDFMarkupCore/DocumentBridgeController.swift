@@ -301,6 +301,12 @@ public final class DocumentBridgeController {
         guard webIsReady, !isClosed else { return }
         transport.send(.requestPrint)
     }
+
+    /// Find (Update006): Edit ▸ Find… / Find Next / Find Previous, forwarded to the web core's find bar.
+    public func requestFind(_ action: FindAction) {
+        guard webIsReady, !isClosed else { return }
+        transport.send(.find(action: action))
+    }
 }
 
 /// Lets exactly one of several racing tasks resume a continuation.

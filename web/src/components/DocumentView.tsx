@@ -11,6 +11,7 @@ import { PdfPageCanvas } from "./PdfPageCanvas";
 import { selectWordAt, startTextSelectionDrag } from "./textSelection";
 import type { PreviewCache } from "./previewCache";
 import { StaticOverlay } from "./StaticOverlay";
+import { SearchLayer, type SearchHighlights } from "./FindBar";
 
 /**
  * The ONE place that decides which page may host a live Excalidraw instance (D5):
@@ -44,6 +45,8 @@ export interface DocumentViewProps {
   onEditRichRequest?: () => void;
   /** Native PDF annotations; absent in tests that only cover Excalidraw markup. */
   annotations?: { controller: DocumentController; state: AnnotState };
+  /** Find (Update006): the matches to draw, and the current one. */
+  search?: SearchHighlights | null;
 }
 
 export function DocumentView(props: DocumentViewProps) {
@@ -118,6 +121,14 @@ export function DocumentView(props: DocumentViewProps) {
                   : undefined
               }
             />
+            {props.search?.byPage.has(slot.page) && (
+              <SearchLayer
+                rects={props.search.byPage.get(slot.page)!}
+                current={props.search.current?.page === slot.page ? props.search.current.rects : null}
+                width={sizePt.width}
+                height={sizePt.height}
+              />
+            )}
             {props.annotations && (
               <AnnotationLayer
                 controller={props.annotations.controller}

@@ -105,13 +105,20 @@ class PdfjsDocumentSource implements PdfDocumentSource {
     const content = await page.getTextContent();
     const runs: TextRun[] = [];
     for (const item of content.items) {
-      if (!("str" in item) || !item.str) continue;
+      if (!("str" in item)) continue;
+      if (!item.str) {
+        // PDF.js reports most line ends as an empty run with hasEOL: mark the run before it instead.
+        const last = runs[runs.length - 1];
+        if (item.hasEOL && last) last.eol = true;
+        continue;
+      }
       const [, , , , e, f] = item.transform as number[];
       const [x1, y1] = viewport.convertToViewportPoint(e!, f!);
       const [x2, y2] = viewport.convertToViewportPoint(e! + item.width, f! + item.height);
       runs.push({
         str: item.str,
         rect: { x: Math.min(x1!, x2!), y: Math.min(y1!, y2!), width: Math.abs(x2! - x1!), height: Math.abs(y2! - y1!) },
+        ...(item.hasEOL ? { eol: true } : {}),
       });
     }
     return runs;

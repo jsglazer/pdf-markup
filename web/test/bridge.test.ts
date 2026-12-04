@@ -63,7 +63,7 @@ describe("DocumentController over an in-memory transport (no WKWebView)", () => 
   it("sends ready, opens the document and starts in reading mode with no live page", async () => {
     const { pair, controller } = boot();
     await settle();
-    expect(pair.native.sent[0]).toEqual({ type: "ready", protocolVersion: 4 });
+    expect(pair.native.sent[0]).toEqual({ type: "ready", protocolVersion: 5 });
     const s = controller.getState();
     expect(s.phase).toBe("ready");
     expect(s.pageSizes).toHaveLength(100);
@@ -81,6 +81,19 @@ describe("DocumentController over an in-memory transport (no WKWebView)", () => 
     expect(types).not.toContain("exportReady");
     expect(types).not.toContain("exportFailed");
     expect(controller.getState().printing).toBe(false);
+  });
+
+  it("turns each native find request into a new findRequest (Update006)", async () => {
+    const { pair, controller } = boot();
+    await settle();
+    pair.native.deliver({ type: "find", action: "open" });
+    await settle();
+    const first = controller.getState().findRequest;
+    expect(first?.action).toBe("open");
+    pair.native.deliver({ type: "find", action: "next" });
+    await settle();
+    expect(controller.getState().findRequest).toEqual({ action: "next", nonce: (first?.nonce ?? 0) + 1 });
+    expect(pair.native.sent.map((m) => m.type)).not.toContain("log");
   });
 
   it("flushes the leaving page on page switch and reports dirty state to native", async () => {

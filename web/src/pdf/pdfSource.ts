@@ -5,6 +5,8 @@ import type { OutlineItem } from "../annotations/outline";
 export interface TextRun {
   str: string;
   rect: Rect;
+  /** The run ends a line (PDF.js `hasEOL`): find (Update006) reads it as a space. */
+  eol?: boolean;
 }
 
 /** A running render; cancel() releases it when the page scrolls out of the render window. */
@@ -34,7 +36,7 @@ export interface PdfDocumentSource {
   getPage(pageNumber: number): Promise<PdfPageHandle>;
   /** The document outline as PDF.js reads it (read-only; used when pdf-lib cannot take the file). Optional for fakes. */
   getOutline?(): Promise<OutlineItem[]>;
-  /** The page's text runs, for showing what a highlight covers. Optional for fakes. */
+  /** The page's text runs, for showing what a highlight covers and for find (Update006). Optional for fakes. */
   getTextRuns?(pageNumber: number): Promise<TextRun[]>;
   /** Original PDF bytes, for flattened export. */
   getData(): Promise<Uint8Array>;

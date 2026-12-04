@@ -50,7 +50,7 @@ struct BridgeMessageTests {
 
     @Test func decodesEveryNativeToWebFixtureAndReencodesIdentically() throws {
         let fixtures = try loadFixtures()
-        #expect(fixtures.nativeToWeb.count == 13)
+        #expect(fixtures.nativeToWeb.count == 16)
         for fixture in fixtures.nativeToWeb {
             let message = try BridgeCodec.decodeNativeMessage(fixture.json)
             let reencoded = try JSONDecoder().decode(JSONValue.self, from: Data(BridgeCodec.encode(message).utf8))

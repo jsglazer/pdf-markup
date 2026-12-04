@@ -13,6 +13,7 @@ import type { EquationRenderer } from "../equations/equation";
 import type { Quad } from "../annotations/model";
 import { pdfTextSelection, pointInRange, selectionQuads } from "./textSelection";
 import { Sidebar, type SidebarTab } from "./Sidebar";
+import { FindBar, searchHighlights, useFind } from "./FindBar";
 
 /** Below this window width the sidebar floats over the document and closes after a jump (iPhone). */
 const NARROW_PX = 640;
@@ -142,17 +143,48 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
     return () => window.removeEventListener("keydown", onKey);
   }, [controller, currentPage, outlineEditable]);
 
-  // ⌘P: print the document with its markup and annotations (Update005). Works in every mode, also while
-  // typing in a dialog, so the browser's own print of the web view never runs.
+  // Find (Update006): ⌘F opens the find bar, ⌘G / ⇧⌘G step through the matches.
+  const find = useFind(source, currentPage, goTo);
+  const highlights = useMemo(() => searchHighlights(find.state), [find.state]);
+  const { openBar: openFind, next: findNext, previous: findPrevious } = find;
+  /** When the keyboard last ran each find action: the same action from the native menu right after is a repeat. */
+  const lastFindKey = useMemo(() => new Map<string, number>(), []);
+
+  // ⌘P: print the document with its markup and annotations (Update005); ⌘F / ⌘G / ⇧⌘G: find (Update006).
+  // Window capture phase, so they work in every mode, also while typing in a dialog or in the live
+  // Excalidraw editor (which stops some keys before they bubble), and the browser's own print never runs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "p" || e.shiftKey || e.altKey) return;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      let action: "print" | "open" | "next" | "previous" | null = null;
+      if (key === "p" && !e.shiftKey) action = "print";
+      else if (key === "f" && !e.shiftKey) action = "open";
+      else if (key === "g") action = e.shiftKey ? "previous" : "next";
+      if (!action) return;
       e.preventDefault();
-      void controller.print();
+      e.stopPropagation();
+      if (e.repeat && action !== "next" && action !== "previous") return;
+      lastFindKey.set(action, Date.now());
+      if (action === "print") void controller.print();
+      else if (action === "open") openFind();
+      else if (action === "next") findNext();
+      else findPrevious();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [controller]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [controller, openFind, findNext, findPrevious, lastFindKey]);
+
+  // Edit ▸ Find… / Find Next / Find Previous from the native menu (when the key did not reach the page).
+  const { findRequest } = state;
+  useEffect(() => {
+    if (!findRequest) return;
+    const pressed = lastFindKey.get(findRequest.action);
+    if (pressed !== undefined && Date.now() - pressed < 300) return; // the key already did it
+    if (findRequest.action === "open") openFind();
+    else if (findRequest.action === "next") findNext();
+    else findPrevious();
+  }, [findRequest?.nonce]);
 
   const sidebarNavigate = useCallback(
     (page: number, y?: number) => {
@@ -195,6 +227,9 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         }
         onRich={openRich}
       />
+      {find.state.open && (
+        <FindBar state={find.state} onQuery={find.setQuery} onNext={find.next} onPrevious={find.previous} onClose={find.close} />
+      )}
       {state.mode === "annotate" && (
         <AnnotationToolbar
           annot={state.annot}
@@ -286,6 +321,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
           onCurrentPageChange={setCurrentPage}
           equations={equations}
           annot={state.annot}
+          search={highlights}
         />
       </div>
     </div>

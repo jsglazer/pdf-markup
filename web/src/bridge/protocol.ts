@@ -10,8 +10,8 @@
  */
 
 /** v2 (Update002): savePdf / pdfSaveResult. v3 (Update003): markupAccess, enterMarkup, requestMarkupGrant, modeChanged. */
-/** v4 (Update005): requestPrint / printReady / printFailed. */
-export const BRIDGE_PROTOCOL_VERSION = 4;
+/** v4 (Update005): requestPrint / printReady / printFailed. v5 (Update006): find. */
+export const BRIDGE_PROTOCOL_VERSION = 5;
 
 /** Where the sidecar lives: always next to the PDF since 1.0.11 (the on-device "fallback" store was removed). */
 export type StorageMode = "sibling";
@@ -61,6 +61,13 @@ export interface RequestPrintMessage {
   type: "requestPrint";
 }
 
+/** Find (Update006): Edit ▸ Find… / Find Next / Find Previous from the native menu. */
+export type FindAction = "open" | "next" | "previous";
+export interface FindMessage {
+  type: "find";
+  action: FindAction;
+}
+
 /** Answer to savePdf: the coordinated write of the annotated PDF over the original file. */
 export interface PdfSaveResultMessage {
   type: "pdfSaveResult";
@@ -94,6 +101,7 @@ export type NativeToWebMessage =
   | ReloadSceneMessage
   | RequestExportMessage
   | RequestPrintMessage
+  | FindMessage
   | PdfSaveResultMessage;
 
 // ---- Web → Native -------------------------------------------------------------------------------
@@ -245,6 +253,9 @@ export function decodeNativeMessage(raw: unknown): NativeToWebMessage {
       return { type: "requestExport" };
     case "requestPrint":
       return { type: "requestPrint" };
+    case "find":
+      if (m.action === "open" || m.action === "next" || m.action === "previous") return { type: "find", action: m.action };
+      break;
     case "markupAccess":
       if (typeof m.needsGrant === "boolean" && typeof m.startInMarkup === "boolean") {
         return { type: "markupAccess", needsGrant: m.needsGrant, startInMarkup: m.startInMarkup };

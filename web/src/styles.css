@@ -134,3 +134,14 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 .eq-actions button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: inherit; }
 .eq-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .eq-actions button:disabled { opacity: 0.5; }
+/* Find (Update006): the find bar under the toolbar, and the match boxes on the pages (below annotations and markup). */
+.find-bar { display: flex; gap: 6px; align-items: center; padding: 5px 10px; background: var(--bar); border-bottom: 1px solid var(--border); }
+.find-bar .find-field { flex: 0 1 280px; min-width: 120px; font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--field-bg, transparent); color: inherit; -webkit-user-select: text; user-select: text; }
+.find-bar .find-field:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.find-bar .find-status { min-width: 7em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.find-bar .find-status.none { color: #c0392b; }
+.find-bar button { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: inherit; }
+.find-bar button:disabled { opacity: 0.45; }
+.search-layer { position: absolute; inset: 0; pointer-events: none; }
+.search-hit { position: absolute; border-radius: 2px; background: rgba(255, 200, 0, 0.35); }
+.search-hit.current { background: rgba(255, 140, 0, 0.55); outline: 2px solid rgba(230, 110, 0, 0.9); outline-offset: 1px; }

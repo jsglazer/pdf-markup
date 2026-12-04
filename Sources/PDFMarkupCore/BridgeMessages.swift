@@ -10,7 +10,8 @@ public enum BridgeProtocol {
     /// v3 (Update003): `markupAccess` / `enterMarkup` / `requestMarkupGrant` / `modeChanged` — the folder
     /// prompt waits until Markup is chosen.
     /// v4 (Update005): `requestPrint` / `printReady` / `printFailed` — printing the marked-up document.
-    public static let version = 4
+    /// v5 (Update006): `find` — Edit ▸ Find… / Find Next / Find Previous open and step the web core's find bar.
+    public static let version = 5
     /// Name of the WKScriptMessageHandler the web core posts to.
     public static let handlerName = "pdfMarkupBridge"
     /// JavaScript entry point the native side calls with one JSON string argument.
@@ -42,6 +43,16 @@ public enum WebMode: String, Codable, Sendable {
     case annotate
 }
 
+/// Edit ▸ Find (Update006): what the `find` message asks the web core's find bar to do.
+public enum FindAction: String, Codable, Sendable {
+    /// Show the find bar and put the cursor in its field (⌘F).
+    case open
+    /// Go to the next match (⌘G).
+    case next
+    /// Go to the previous match (⇧⌘G).
+    case previous
+}
+
 public enum BridgeLogLevel: String, Codable, Sendable {
     case info
     case warn
@@ -65,6 +76,8 @@ public enum NativeToWebMessage: Equatable, Sendable {
     case markupAccess(needsGrant: Bool, startInMarkup: Bool)
     /// Markup may start now (the PDF's folder is reachable).
     case enterMarkup
+    /// Find (Update006): open the find bar or step to the next / previous match.
+    case find(action: FindAction)
 }
 
 // MARK: - Web → Native
@@ -95,7 +108,7 @@ private enum TypeKey: String, CodingKey { case type }
 extension NativeToWebMessage: Codable {
     private enum K: String, CodingKey {
         case type, pdfURL, fileName, sha256, sidecarJSON, platform, storageMode, requestId, ok, error, reason
-        case needsGrant, startInMarkup
+        case needsGrant, startInMarkup, action
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,6 +152,8 @@ extension NativeToWebMessage: Codable {
             self = try .markupAccess(needsGrant: c.decode(Bool.self, forKey: .needsGrant), startInMarkup: c.decode(Bool.self, forKey: .startInMarkup))
         case "enterMarkup":
             self = .enterMarkup
+        case "find":
+            self = try .find(action: c.decode(FindAction.self, forKey: .action))
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown message type \(type)")
         }
@@ -183,6 +198,9 @@ extension NativeToWebMessage: Codable {
             try c.encode(startInMarkup, forKey: .startInMarkup)
         case .enterMarkup:
             try c.encode("enterMarkup", forKey: .type)
+        case let .find(action):
+            try c.encode("find", forKey: .type)
+            try c.encode(action, forKey: .action)
         }
     }
 }

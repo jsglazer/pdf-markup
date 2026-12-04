@@ -23,7 +23,7 @@ import {
 } from "../annotations/model";
 import type { AnnotatedPdf } from "../annotations/pdfAnnotations";
 import { addBookmark, removeOutlineItem, updateOutlineItem, type OutlineItem } from "../annotations/outline";
-import { BRIDGE_PROTOCOL_VERSION, type NativeToWebMessage, type Platform, type StorageMode } from "../bridge/protocol";
+import { BRIDGE_PROTOCOL_VERSION, type FindAction, type NativeToWebMessage, type Platform, type StorageMode } from "../bridge/protocol";
 import type { BridgeTransport } from "../bridge/transport";
 import { bytesToBase64, flattenPdf, markedFileName, type RasterizePage } from "../export/flatten";
 import type { Point, Size } from "../geometry/coords";
@@ -136,6 +136,8 @@ export interface ControllerState {
   outline: readonly OutlineItem[];
   /** False when the outline can only be read (pdf-lib cannot write this PDF). */
   outlineEditable: boolean;
+  /** Find (Update006): the latest Edit ▸ Find request from the native menu; `nonce` tells repeats apart. */
+  findRequest: { action: FindAction; nonce: number } | null;
 }
 
 export interface ControllerDeps {
@@ -171,6 +173,7 @@ const INITIAL: ControllerState = {
   markupNeedsGrant: false,
   outline: [],
   outlineEditable: false,
+  findRequest: null,
 };
 
 /**
@@ -599,6 +602,9 @@ export class DocumentController {
         return;
       case "requestPrint":
         await this.print();
+        return;
+      case "find":
+        this.set({ findRequest: { action: message.action, nonce: (this.state.findRequest?.nonce ?? 0) + 1 } });
         return;
       case "markupAccess":
         this.set({ markupNeedsGrant: message.needsGrant });

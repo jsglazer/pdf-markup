@@ -8,6 +8,9 @@
     { "type": "reloadScene", "sidecarJSON": "{\"schemaVersion\":1,\"pages\":{}}" },
     { "type": "requestExport" },
     { "type": "requestPrint" },
+    { "type": "find", "action": "open" },
+    { "type": "find", "action": "next" },
+    { "type": "find", "action": "previous" },
     { "type": "pdfSaveResult", "requestId": "pdf-1", "ok": true, "error": null },
     { "type": "pdfSaveResult", "requestId": "pdf-2", "ok": false, "error": "The PDF changed on disk" },
     { "type": "markupAccess", "needsGrant": true, "startInMarkup": false },
@@ -35,6 +38,8 @@
     { "type": "flushRequest", "requestId": "flush-1", "reason": "later" },
     { "type": "pdfSaveResult", "requestId": "pdf-1", "ok": true },
     { "type": "markupAccess", "needsGrant": "yes", "startInMarkup": false },
+    { "type": "find", "action": "replace" },
+    { "type": "find" },
     { "type": "nope" },
     { "notype": true }
   ]

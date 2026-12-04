@@ -14,6 +14,7 @@ import { DocumentView } from "./DocumentView";
 import { CANCEL_ANNOT_DRAG_EVENT, FingerPan, noteStylus, routePointer, routeWheel, stylusSeen, wheelZoomFactor } from "./inputRouting";
 import type { PreviewCache } from "./previewCache";
 import type { EquationRenderer } from "../equations/equation";
+import type { SearchHighlights } from "./FindBar";
 
 /** After scrolling settles in markup mode, the live instance follows the most visible page (D5). */
 export const ACTIVE_PAGE_SETTLE_MS = 150;
@@ -34,6 +35,8 @@ interface Props {
   onCurrentPageChange: (page: number) => void;
   equations: EquationRenderer;
   annot: AnnotState;
+  /** Find (Update006): the find bar's matches, drawn on the pages. */
+  search?: SearchHighlights | null;
 }
 
 interface GestureEventLike extends UIEvent {
@@ -272,6 +275,7 @@ export function DocumentScroller(props: Props) {
           onSelectedRichChange={controller.setSelectedRich}
           onEditRichRequest={controller.requestRichEdit}
           annotations={{ controller, state: props.annot }}
+          search={props.search ?? null}
         />
       </div>
     </div>

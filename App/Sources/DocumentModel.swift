@@ -190,13 +190,27 @@ final class DocumentModel {
         controller?.requestPrint()
     }
 
+    /// Edit ▸ Find… / Find Next / Find Previous (Update006): the web core's find bar does the searching.
+    /// The web view takes keyboard focus first, so typing goes into the find field the web core focuses.
+    func requestFind(_ action: FindAction) {
+        guard phase == .ready else { return }
+        if let webView {
+            #if os(macOS)
+            webView.window?.makeFirstResponder(webView)
+            #else
+            webView.becomeFirstResponder()
+            #endif
+        }
+        controller?.requestFind(action)
+    }
+
     /// The flattened PDF (markup drawn in, native annotations kept) goes to the system print dialog.
     /// Printed from memory: no file is written and the original PDF is never touched.
     private func printReady(fileName: String, bytes: Data) {
         guard !isPrinting, !isClosed else { return }
         isPrinting = true
         let jobName = ExportFileName.sanitized(fileName)
-        DocumentPrinter.print(bytes, jobName: jobName, from: webView) { [weak self] error in
+        DocumentPrinter.present(bytes, jobName: jobName, from: webView) { [weak self] error in
             self?.isPrinting = false
             if let error { self?.alertMessage = "Could not print: \(error)" }
         }

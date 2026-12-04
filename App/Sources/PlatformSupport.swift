@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import PDFMarkupCore
 #if os(iOS)
 import UIKit
 #else
@@ -115,7 +116,7 @@ struct IdentifiedURL: Identifiable {
 @MainActor
 enum DocumentPrinter {
     #if os(iOS)
-    static func print(_ pdf: Data, jobName: String, from view: UIView?, completion: @escaping @MainActor (String?) -> Void) {
+    static func present(_ pdf: Data, jobName: String, from view: UIView?, completion: @escaping @MainActor (String?) -> Void) {
         guard UIPrintInteractionController.canPrint(pdf) else {
             completion("this PDF cannot be printed")
             return
@@ -139,7 +140,7 @@ enum DocumentPrinter {
         }
     }
     #else
-    static func print(_ pdf: Data, jobName: String, from view: NSView?, completion: @escaping @MainActor (String?) -> Void) {
+    static func present(_ pdf: Data, jobName: String, from view: NSView?, completion: @escaping @MainActor (String?) -> Void) {
         guard let document = PDFDocument(data: pdf) else {
             completion("the PDF could not be read for printing")
             return
@@ -184,32 +185,52 @@ private final class PrintSheetDelegate: NSObject {
     }
 }
 
-/// File ▸ Print… reaches the document showing in the key window through this focused value.
-struct PrintDocumentAction {
-    let run: @MainActor () -> Void
+#endif
+
+/// File ▸ Print… and Edit ▸ Find reach the document showing in the key window through this focused value.
+struct DocumentCommandTarget {
+    let printDocument: @MainActor () -> Void
+    /// Find (Update006): open the web core's find bar, or step to the next / previous match.
+    let find: @MainActor (FindAction) -> Void
 }
 
-struct PrintDocumentKey: FocusedValueKey {
-    typealias Value = PrintDocumentAction
+struct DocumentCommandTargetKey: FocusedValueKey {
+    typealias Value = DocumentCommandTarget
 }
 
 extension FocusedValues {
-    var printDocument: PrintDocumentAction? {
-        get { self[PrintDocumentKey.self] }
-        set { self[PrintDocumentKey.self] = newValue }
+    var documentCommands: DocumentCommandTarget? {
+        get { self[DocumentCommandTargetKey.self] }
+        set { self[DocumentCommandTargetKey.self] = newValue }
     }
 }
 
-/// File ▸ Print… (⌘P), replacing the system's item: prints the document in the key window.
-struct PrintCommands: Commands {
-    @FocusedValue(\.printDocument) private var printDocument
+/// File ▸ Print… (⌘P), replacing the system's item, and Edit ▸ Find (⌘F, ⌘G, ⇧⌘G, Update006), replacing
+/// the system's text-editing group (its Find items search a text field, not the PDF): both act on the
+/// document in the key window. On iPad they also show in the ⌘-hold shortcut list.
+///
+/// The keys reach the page first while the web view has focus (the web core handles ⌘P / ⌘F / ⌘G itself);
+/// these menu items cover the rest, such as focus on the window's toolbar. The web core ignores a menu
+/// request that repeats a key it has just handled.
+struct DocumentCommands: Commands {
+    @FocusedValue(\.documentCommands) private var target
 
     var body: some Commands {
         CommandGroup(replacing: .printItem) {
-            Button("Print…") { printDocument?.run() }
+            Button("Print…") { target?.printDocument() }
                 .keyboardShortcut("p", modifiers: .command)
-                .disabled(printDocument == nil)
+                .disabled(target == nil)
+        }
+        CommandGroup(replacing: .textEditing) {
+            Button("Find…") { target?.find(.open) }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(target == nil)
+            Button("Find Next") { target?.find(.next) }
+                .keyboardShortcut("g", modifiers: .command)
+                .disabled(target == nil)
+            Button("Find Previous") { target?.find(.previous) }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(target == nil)
         }
     }
 }
-#endif
