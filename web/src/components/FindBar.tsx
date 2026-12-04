@@ -91,7 +91,12 @@ export function useFind(source: PdfDocumentSource | null, currentPage: number, g
       for (let page = 1; page <= pageCount; page++) {
         let index = indexes.get(page);
         if (!index) {
-          const runs = source.getTextRuns ? await source.getTextRuns(page).catch(() => []) : [];
+          const runs = source.getTextRuns
+            ? await source.getTextRuns(page).catch((error: unknown) => {
+                console.error(`find: could not read the text of page ${page}`, error);
+                return [];
+              })
+            : [];
           if (cancelled) return;
           index = buildPageIndex(runs);
           indexes.set(page, index);

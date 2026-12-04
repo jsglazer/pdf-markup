@@ -35,6 +35,17 @@ describe("text search (Update006)", () => {
     expect(m!.rects[1]!.width).toBe(4 * 6);
   });
 
+  it("joins a word hyphenated at the end of a line, with a box on each line", () => {
+    const index = buildPageIndex([run("added to a re-", 0, 0, true), run("gression.", 0, 20)]);
+    expect(index.text).toBe("added to a regression.");
+    const [m] = findInPage(index, 1, "regression");
+    expect(m?.rects).toHaveLength(2);
+    expect(m!.rects[0]!.width).toBe(2 * 6);
+    // A hyphen inside a line, or not after a letter, stays.
+    expect(buildPageIndex([run("time-series", 0, 0, true), run("x", 0, 20)]).text).toBe("time-series x");
+    expect(buildPageIndex([run("1 -", 0, 0, true), run("2", 0, 20)]).text).toBe("1 - 2");
+  });
+
   it("joins runs split inside a word without inventing a space", () => {
     const index = buildPageIndex([run("Hel", 0, 0), run("lo world", 18, 0)]);
     expect(findInPage(index, 1, "hello")).toHaveLength(1);
@@ -114,5 +125,30 @@ describe("find bar (Update006)", () => {
       await vi.advanceTimersByTimeAsync(FIND_DEBOUNCE_MS + 10);
     });
     expect(screen.getByText("Not found")).toBeTruthy();
+  });
+});
+
+describe("reading page text in WebKit (Update006 fix)", () => {
+  it("reads PDF.js's text stream without ReadableStream async iteration", async () => {
+    const { readTextItems } = await import("../src/pdf/textStream");
+    const chunks = [{ items: [{ str: "alpha" }, { str: "" }] }, { items: [{ str: "beta" }] }];
+    const proto = ReadableStream.prototype as unknown as Record<symbol, unknown>;
+    const saved = proto[Symbol.asyncIterator];
+    delete proto[Symbol.asyncIterator]; // as in WKWebView
+    try {
+      const page = {
+        streamTextContent: () =>
+          new ReadableStream({
+            start(c) {
+              for (const chunk of chunks) c.enqueue(chunk);
+              c.close();
+            },
+          }),
+      };
+      const items = await readTextItems(page as never);
+      expect(items.map((i) => ("str" in i ? i.str : ""))).toEqual(["alpha", "", "beta"]);
+    } finally {
+      if (saved) proto[Symbol.asyncIterator] = saved;
+    }
   });
 });

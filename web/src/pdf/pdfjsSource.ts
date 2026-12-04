@@ -3,6 +3,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { Size } from "../geometry/coords";
 import type { OpenPdf, PdfDocumentSource, PdfPageHandle, TextRun } from "./pdfSource";
 import type { OutlineItem } from "../annotations/outline";
+import { readTextItems } from "./textStream";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -102,9 +103,9 @@ class PdfjsDocumentSource implements PdfDocumentSource {
   async getTextRuns(pageNumber: number): Promise<TextRun[]> {
     const page = await this.doc.getPage(pageNumber);
     const viewport = page.getViewport({ scale: 1 });
-    const content = await page.getTextContent();
+    const items = await readTextItems(page);
     const runs: TextRun[] = [];
-    for (const item of content.items) {
+    for (const item of items) {
       if (!("str" in item)) continue;
       if (!item.str) {
         // PDF.js reports most line ends as an empty run with hasEOL: mark the run before it instead.

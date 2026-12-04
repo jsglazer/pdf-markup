@@ -4,7 +4,8 @@ import type { TextRun } from "../pdf/pdfSource";
 /**
  * Find in document (Update006): plain-text search over each page's PDF.js text runs.
  *
- * A page's runs are joined into one searchable string, in which runs that end a line count as one space,
+ * A page's runs are joined into one searchable string, in which runs that end a line count as one space
+ * (or, after a word hyphenated at the line end, as nothing: the hyphen is dropped),
  * whitespace collapses to one space and letters fold to lower case. So "Total  cost" finds "total cost"
  * even when the two words sit in separate runs or on separate lines. Every character of that string
  * remembers the run and offset it came from, so a match turns back into boxes on the page: one box per
@@ -25,6 +26,8 @@ export interface SearchMatch {
 }
 
 const WS = /\s/;
+/** A letter, then a hyphen (also a soft or Unicode hyphen) that closes the line; the match starts at the letter. */
+const HYPHENATED = /\p{L}[-\u00ad\u2010]\s*$/u;
 
 /** Lower-cased, whitespace collapsed to single spaces, trimmed: how both the query and the page text are compared. */
 export function normalizeQuery(query: string): string {
@@ -48,12 +51,17 @@ export function buildPageIndex(runs: readonly TextRun[]): PageTextIndex {
     }
   };
   runs.forEach((run, r) => {
+    // A word hyphenated at the end of a line ("re-" / "gression") joins the next line without the hyphen,
+    // as in PDF.js's own viewer, so "regression" finds it.
+    const hyphen = run.eol ? HYPHENATED.exec(run.str) : null;
+    const end = hyphen ? hyphen.index + 1 : run.str.length;
     let offset = 0;
     for (const ch of run.str) {
+      if (offset >= end) break;
       push(ch, { run: r, offset });
       offset += ch.length;
     }
-    if (run.eol) push(" ", null);
+    if (run.eol && !hyphen) push(" ", null);
   });
   return { text, origin, runs };
 }
