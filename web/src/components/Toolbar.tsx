@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import type { Mode } from "../controller/documentController";
 
 interface Props {
+  /** The sidebar (Update004) toggle. */
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   fileName: string;
   mode: Mode;
   readOnly: boolean;
@@ -26,6 +29,16 @@ export function Toolbar(p: Props) {
 
   return (
     <div className="toolbar" role="toolbar">
+      <button
+        type="button"
+        className={p.sidebarOpen ? "active" : ""}
+        onClick={p.onToggleSidebar}
+        aria-pressed={p.sidebarOpen}
+        aria-label="Sidebar"
+        title="Sidebar: bookmarks, outline, annotations and markup"
+      >
+        ☰
+      </button>
       <span className="title" title={p.fileName}>
         {p.fileName}
       </span>

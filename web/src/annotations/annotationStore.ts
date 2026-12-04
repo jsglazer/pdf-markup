@@ -75,6 +75,14 @@ export class AnnotationStore {
     this.commit(this.list.map((a) => (a.id === id ? { ...a, ...patch } : a)));
   }
 
+  /**
+   * Something else saved with the annotations changed (the outline / bookmarks, Update004): schedule the
+   * PDF write without touching the annotations or their undo history.
+   */
+  markChanged(): void {
+    this.touch();
+  }
+
   /** Replaces an annotation without a new undo step (e.g. ink strokes merged into the current group). */
   replaceSilently(next: Annot): void {
     this.list = this.list.map((a) => (a.id === next.id ? next : a));

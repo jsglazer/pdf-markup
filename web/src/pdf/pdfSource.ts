@@ -1,4 +1,11 @@
-import type { Size } from "../geometry/coords";
+import type { Rect, Size } from "../geometry/coords";
+import type { OutlineItem } from "../annotations/outline";
+
+/** One run of page text, its box in displayed page points (top-left origin). */
+export interface TextRun {
+  str: string;
+  rect: Rect;
+}
 
 /** A running render; cancel() releases it when the page scrolls out of the render window. */
 export interface PageRenderTask {
@@ -25,6 +32,10 @@ export interface PdfDocumentSource {
   /** Displayed size (rotation applied) of each page, in PDF points; index i = page i+1. */
   readonly pageSizes: readonly Size[];
   getPage(pageNumber: number): Promise<PdfPageHandle>;
+  /** The document outline as PDF.js reads it (read-only; used when pdf-lib cannot take the file). Optional for fakes. */
+  getOutline?(): Promise<OutlineItem[]>;
+  /** The page's text runs, for showing what a highlight covers. Optional for fakes. */
+  getTextRuns?(pageNumber: number): Promise<TextRun[]>;
   /** Original PDF bytes, for flattened export. */
   getData(): Promise<Uint8Array>;
   destroy(): void;

@@ -11,7 +11,7 @@ import {
   scrollTopForPage,
 } from "../virtualization/layout";
 import { DocumentView } from "./DocumentView";
-import { FingerPan, routePointer, routeWheel, wheelZoomFactor } from "./inputRouting";
+import { CANCEL_ANNOT_DRAG_EVENT, FingerPan, noteStylus, routePointer, routeWheel, stylusSeen, wheelZoomFactor } from "./inputRouting";
 import type { PreviewCache } from "./previewCache";
 import type { EquationRenderer } from "../equations/equation";
 
@@ -29,7 +29,8 @@ interface Props {
   previewCache: PreviewCache;
   scheduler: Scheduler;
   zoomCommand: { kind: "in" | "out" | "fit"; nonce: number } | null;
-  navigateTo: { page: number; nonce: number } | null;
+  /** `y`: points from the top of the page to bring into view (an annotation in the sidebar). */
+  navigateTo: { page: number; y?: number; nonce: number } | null;
   onCurrentPageChange: (page: number) => void;
   equations: EquationRenderer;
   annot: AnnotState;
@@ -111,7 +112,8 @@ export function DocumentScroller(props: Props) {
   useEffect(() => {
     const el = scrollerRef.current;
     if (!props.navigateTo || !el) return;
-    el.scrollTop = scrollTopForPage(layout, props.navigateTo.page);
+    const { page, y } = props.navigateTo;
+    el.scrollTop = scrollTopForPage(layout, page) + (y !== undefined ? Math.max(0, y * layout.scale - el.clientHeight / 4) : 0);
     setScrollTop(el.scrollTop);
   }, [props.navigateTo?.nonce]);
 
@@ -175,19 +177,49 @@ export function DocumentScroller(props: Props) {
     };
 
     const pan = new FingerPan();
+    /** fingerTool route: a second finger turned this touch sequence into a two-finger scroll / pinch. */
+    let multiTouch = false;
     const onPointerDown = (e: PointerEvent) => {
-      if (routePointer(e.pointerType, platform, mode) !== "documentPan") return;
+      noteStylus(e.pointerType);
+      const route = routePointer(e.pointerType, platform, mode, stylusSeen());
+      if (route === "fingerTool") {
+        pan.start(e.pointerId, e.clientX, e.clientY);
+        if (pan.activeCount === 1 && !multiTouch) return; // one finger: the annotation tool takes it
+        if (!multiTouch) window.dispatchEvent(new Event(CANCEL_ANNOT_DRAG_EVENT));
+        multiTouch = true;
+        e.stopPropagation();
+        return;
+      }
+      if (route !== "documentPan") return;
       e.stopPropagation();
       pan.start(e.pointerId, e.clientX, e.clientY);
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (routePointer(e.pointerType, platform, mode) !== "documentPan") return;
+      const route = routePointer(e.pointerType, platform, mode, stylusSeen());
+      if (route === "fingerTool") {
+        if (!multiTouch) {
+          pan.moveCentroid(e.pointerId, e.clientX, e.clientY); // keep the position current
+          return;
+        }
+        e.stopPropagation();
+        const d = pan.moveCentroid(e.pointerId, e.clientX, e.clientY);
+        if (d && !zoom.isGestureActive) scroller.scrollBy(d.dx, d.dy);
+        return;
+      }
+      if (route !== "documentPan") return;
       e.stopPropagation();
       const d = pan.move(e.pointerId, e.clientX, e.clientY);
       if (d) scroller.scrollBy(d.dx, d.dy);
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (routePointer(e.pointerType, platform, mode) !== "documentPan") return;
+      const route = routePointer(e.pointerType, platform, mode, stylusSeen());
+      if (route === "fingerTool") {
+        pan.end(e.pointerId);
+        if (multiTouch) e.stopPropagation();
+        if (pan.activeCount === 0) multiTouch = false;
+        return;
+      }
+      if (route !== "documentPan") return;
       e.stopPropagation();
       pan.end(e.pointerId);
     };

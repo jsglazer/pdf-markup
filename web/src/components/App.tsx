@@ -12,6 +12,10 @@ import type { RichKind } from "../controller/documentController";
 import type { EquationRenderer } from "../equations/equation";
 import type { Quad } from "../annotations/model";
 import { pdfTextSelection, pointInRange, selectionQuads } from "./textSelection";
+import { Sidebar, type SidebarTab } from "./Sidebar";
+
+/** Below this window width the sidebar floats over the document and closes after a jump (iPhone). */
+const NARROW_PX = 640;
 
 interface TextMenu {
   x: number;
@@ -32,7 +36,10 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
   const [currentPage, setCurrentPage] = useState(1);
   const [zoomCommand, setZoomCommand] = useState<{ kind: "in" | "out" | "fit"; nonce: number } | null>(null);
   const [richDialog, setRichDialog] = useState<{ kind: RichKind; source: string; editId: string | null } | null>(null);
-  const [navigateTo, setNavigateTo] = useState<{ page: number; nonce: number } | null>(null);
+  const [navigateTo, setNavigateTo] = useState<{ page: number; y?: number; nonce: number } | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("bookmarks");
+  const [renameRequest, setRenameRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [textMenu, setTextMenu] = useState<TextMenu | null>(null);
   const source = state.phase === "ready" ? controller.pdfSource : null;
   // One preview cache per opened document (keyed by the PDF source instance).
@@ -109,11 +116,38 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
   }, [pageSizes]);
 
   const goTo = useCallback(
-    (page: number) => {
+    (page: number, y?: number) => {
       const clamped = Math.min(Math.max(1, Math.round(page)), state.pageSizes.length || 1);
-      setNavigateTo((prev) => ({ page: clamped, nonce: (prev?.nonce ?? 0) + 1 }));
+      setNavigateTo((prev) => ({ page: clamped, y, nonce: (prev?.nonce ?? 0) + 1 }));
     },
     [state.pageSizes.length],
+  );
+
+  // ⌘D: bookmark the page showing, and open the sidebar on it to name it (Update004).
+  const { outlineEditable } = state;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "d" || e.shiftKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      e.preventDefault();
+      if (!outlineEditable) return;
+      const id = controller.addBookmark(currentPage);
+      if (!id) return;
+      setSidebarOpen(true);
+      setSidebarTab("bookmarks");
+      setRenameRequest((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [controller, currentPage, outlineEditable]);
+
+  const sidebarNavigate = useCallback(
+    (page: number, y?: number) => {
+      goTo(page, y);
+      if (typeof window !== "undefined" && window.innerWidth < NARROW_PX) setSidebarOpen(false);
+    },
+    [goTo],
   );
 
   if (state.phase === "waiting") return <div className="status">Waiting for document…</div>;
@@ -124,6 +158,8 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
   return (
     <div className="app">
       <Toolbar
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((o) => !o)}
         fileName={state.fileName}
         mode={state.mode}
         readOnly={state.readOnly}
@@ -208,22 +244,36 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
       {state.readOnly && (
         <div className="banner">This markup was saved by a newer version of the app and is read-only here.</div>
       )}
-      <DocumentScroller
-        controller={controller}
-        source={source}
-        platform={state.platform}
-        mode={state.mode}
-        activePage={state.activePage}
-        readOnly={state.readOnly}
-        sceneEpoch={state.sceneEpoch}
-        previewCache={previewCache}
-        scheduler={scheduler}
-        zoomCommand={zoomCommand}
-        navigateTo={navigateTo}
-        onCurrentPageChange={setCurrentPage}
-        equations={equations}
-        annot={state.annot}
-      />
+      <div className="workspace">
+        {sidebarOpen && (
+          <Sidebar
+            tab={sidebarTab}
+            onTab={setSidebarTab}
+            state={state}
+            controller={controller}
+            source={source}
+            currentPage={currentPage}
+            onNavigate={sidebarNavigate}
+            renameRequest={renameRequest}
+          />
+        )}
+        <DocumentScroller
+          controller={controller}
+          source={source}
+          platform={state.platform}
+          mode={state.mode}
+          activePage={state.activePage}
+          readOnly={state.readOnly}
+          sceneEpoch={state.sceneEpoch}
+          previewCache={previewCache}
+          scheduler={scheduler}
+          zoomCommand={zoomCommand}
+          navigateTo={navigateTo}
+          onCurrentPageChange={setCurrentPage}
+          equations={equations}
+          annot={state.annot}
+        />
+      </div>
     </div>
   );
 }

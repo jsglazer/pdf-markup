@@ -34,6 +34,7 @@ import {
   type Quad,
   type RGB,
 } from "./model";
+import { PdfOutline, type OutlineItem } from "./outline";
 
 /**
  * Reads and writes native annotations with pdf-lib (Update002).
@@ -96,6 +97,8 @@ export class AnnotatedPdf {
   private nextNew = 1;
   /** Saves (autosave and export) run one at a time: pdf-lib must not be mutated mid-serialization. */
   private queue: Promise<unknown> = Promise.resolve();
+  /** The PDF's outline (bookmarks); null when it could not be read, and bookmarks are then read-only. */
+  readonly outline: PdfOutline | null;
 
   private constructor(
     private readonly doc: PDFDocument,
@@ -105,6 +108,13 @@ export class AnnotatedPdf {
     readonly displayBytes: Uint8Array,
   ) {
     this.geometry = doc.getPages().map(pageGeometry);
+    let outline: PdfOutline | null = null;
+    try {
+      outline = new PdfOutline(doc);
+    } catch {
+      outline = null; // a malformed outline never stops annotations
+    }
+    this.outline = outline;
   }
 
   /**
@@ -187,8 +197,11 @@ export class AnnotatedPdf {
    * Brings the pdf-lib document in line with `annots` and returns the serialized file. Only annotations
    * that changed since the last call are touched; everything else in the file is carried over as is.
    */
-  save(annots: readonly Annot[]): Promise<Uint8Array> {
-    const run = this.queue.then(() => this.applyAndSerialize(annots));
+  save(annots: readonly Annot[], outline?: readonly OutlineItem[]): Promise<Uint8Array> {
+    const run = this.queue.then(() => {
+      if (outline && this.outline) this.outline.apply(outline);
+      return this.applyAndSerialize(annots);
+    });
     this.queue = run.catch(() => undefined);
     return run;
   }

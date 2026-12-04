@@ -22,6 +22,7 @@ import {
   type TextMarkupKind,
 } from "../annotations/model";
 import type { AnnotatedPdf } from "../annotations/pdfAnnotations";
+import { addBookmark, removeOutlineItem, updateOutlineItem, type OutlineItem } from "../annotations/outline";
 import { BRIDGE_PROTOCOL_VERSION, type NativeToWebMessage, type Platform, type StorageMode } from "../bridge/protocol";
 import type { BridgeTransport } from "../bridge/transport";
 import { bytesToBase64, flattenPdf, markedFileName, type RasterizePage } from "../export/flatten";
@@ -129,6 +130,10 @@ export interface ControllerState {
   annot: AnnotState;
   /** The PDF's folder is not granted (iOS): entering Markup asks the shell to grant it first. */
   markupNeedsGrant: boolean;
+  /** The PDF's outline (Update004): the Outline tree and the Bookmarks list of the sidebar. */
+  outline: readonly OutlineItem[];
+  /** False when the outline can only be read (pdf-lib cannot write this PDF). */
+  outlineEditable: boolean;
 }
 
 export interface ControllerDeps {
@@ -161,6 +166,8 @@ const INITIAL: ControllerState = {
   richEditRequest: 0,
   annot: DEFAULT_ANNOT,
   markupNeedsGrant: false,
+  outline: [],
+  outlineEditable: false,
 };
 
 /**
@@ -333,6 +340,11 @@ export class DocumentController {
 
   annotationsFor(page: number): Annot[] {
     return this.annotStore?.forPage(page) ?? [];
+  }
+
+  /** Every native annotation of the document (the sidebar's Annotations list). */
+  allAnnotations(): readonly Annot[] {
+    return this.annotStore?.all ?? [];
   }
 
   annotation(id: string): Annot | undefined {
@@ -522,6 +534,40 @@ export class DocumentController {
     this.patchAnnot({ selectedId: id });
   };
 
+  // ---- bookmarks / outline (Update004) ------------------------------------------------------------
+
+  /** Adds a bookmark (a top-level outline entry) for `page`; returns its id, or null when read-only. */
+  addBookmark = (page: number, title?: string): string | null => {
+    const outline = this.annotated?.outline;
+    if (!outline || !this.state.outlineEditable || page < 1 || page > this.state.pageSizes.length) return null;
+    const id = outline.newId();
+    this.setOutline(addBookmark(this.state.outline, { id, title: title?.trim() || `Page ${page}`, page, children: [], open: false }));
+    return id;
+  };
+
+  renameBookmark = (id: string, title: string): void => {
+    const t = title.trim();
+    if (!t) return;
+    this.setOutline(updateOutlineItem(this.state.outline, id, (it) => (it.title === t ? it : { ...it, title: t })));
+  };
+
+  /** Points an entry at another page (e.g. the page now showing). */
+  retargetBookmark = (id: string, page: number): void => {
+    if (page < 1 || page > this.state.pageSizes.length) return;
+    this.setOutline(updateOutlineItem(this.state.outline, id, (it) => (it.page === page ? it : { ...it, page })));
+  };
+
+  /** Deletes an entry; its sub-entries move up into its place. */
+  deleteBookmark = (id: string): void => {
+    this.setOutline(removeOutlineItem(this.state.outline, id));
+  };
+
+  private setOutline(next: OutlineItem[]): void {
+    if (!this.state.outlineEditable || JSON.stringify(next) === JSON.stringify(this.state.outline)) return;
+    this.set({ outline: next });
+    this.annotStore?.markChanged(); // written into the PDF with the annotations (1 s debounce)
+  }
+
   // ---- bridge -------------------------------------------------------------------------------------
 
   private async handle(message: NativeToWebMessage): Promise<void> {
@@ -606,6 +652,9 @@ export class DocumentController {
       if (this.annotated) {
         this.annotStore = new AnnotationStore(this.annotated.initial, this.persistPdf, this.deps.scheduler, () => this.syncAnnot());
       }
+      let outline: readonly OutlineItem[] = this.annotated?.outline?.initial ?? [];
+      const outlineEditable = this.annotated?.outline != null;
+      if (!outlineEditable && source.getOutline) outline = await source.getOutline().catch(() => []);
       const pdf: SidecarPdfInfo = { fileName: m.fileName, pageCount: source.pageSizes.length, sha256: m.sha256 };
       this.pdfInfo = pdf;
       const parsed = parseSidecar(m.sidecarJSON, pdf);
@@ -618,6 +667,8 @@ export class DocumentController {
         pageSizes: source.pageSizes,
         readOnly: parsed.readOnly,
         warnings: parsed.warnings,
+        outline,
+        outlineEditable,
         annot: { ...DEFAULT_ANNOT, ...tools, available: this.annotated !== null, unavailableReason: this.annotated ? null : annotReason },
       });
       if (this.startInMarkupWhenReady) {
@@ -649,7 +700,7 @@ export class DocumentController {
   /** Serializes the annotations into the PDF and asks the shell to write it over the original file. */
   private readonly persistPdf = async (annots: readonly Annot[]): Promise<boolean> => {
     if (!this.annotated) return false;
-    const bytes = await this.annotated.save(annots);
+    const bytes = await this.annotated.save(annots, this.state.outlineEditable ? this.state.outline : undefined);
     const requestId = `pdf-${this.nextRequest++}`;
     return new Promise<boolean>((resolve) => {
       this.pendingPdfSaves.set(requestId, resolve);
@@ -671,7 +722,7 @@ export class DocumentController {
     try {
       await this.flush("manual");
       // With native annotations the display copy has them stripped: export the real file instead.
-      const original = this.annotated && this.annotStore ? await this.annotated.save(this.annotStore.all) : await this.source.getData();
+      const original = this.annotated && this.annotStore ? await this.annotated.save(this.annotStore.all, this.state.outlineEditable ? this.state.outline : undefined) : await this.source.getData();
       const pages = new Map<number, readonly SidecarElement[]>();
       for (let p = 1; p <= this.state.pageSizes.length; p++) {
         const els = this.store.elements(p);

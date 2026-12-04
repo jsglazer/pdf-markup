@@ -18,6 +18,7 @@ import {
 } from "../annotations/model";
 import type { AnnotState, AnnotTextEdit, DocumentController, Mode } from "../controller/documentController";
 import { caretInPage, startTextSelectionDrag } from "./textSelection";
+import { CANCEL_ANNOT_DRAG_EVENT } from "./inputRouting";
 import type { Point, Rect, Size } from "../geometry/coords";
 import type { PdfDocumentSource } from "../pdf/pdfSource";
 
@@ -39,7 +40,9 @@ type Drag =
   | { kind: "ink"; points: Point[] }
   | { kind: "move"; id: string; start: Point; dx: number; dy: number }
   | { kind: "resize"; id: string; start: Point; width: number; dw: number }
-  | { kind: "tap"; start: Point };
+  | { kind: "tap"; start: Point }
+  /** iPad without a Pencil, Select tool, finger off every annotation: one finger scrolls the document. */
+  | { kind: "pan"; x: number; y: number };
 
 /**
  * Native annotations of one page (Update002): an SVG drawing them in displayed page points, the PDF.js
@@ -73,6 +76,17 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
       container.replaceChildren();
     };
   }, [source, page]);
+
+  // A second finger landed (iPad, no Pencil): drop the drag in progress; the fingers scroll / pinch.
+  useEffect(() => {
+    const cancel = () => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      setPreview(null);
+    };
+    window.addEventListener(CANCEL_ANNOT_DRAG_EVENT, cancel);
+    return () => window.removeEventListener(CANCEL_ANNOT_DRAG_EVENT, cancel);
+  }, []);
 
   const toPage = (clientX: number, clientY: number): Point => {
     const r = rootRef.current?.getBoundingClientRect();
@@ -122,6 +136,7 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
       const hit = hitTest(annots, p, HIT_SLOP_PX / zoom);
       controller.selectAnnot(hit?.id ?? null);
       dragRef.current = hit && !isTextMarkup(hit.kind) ? { kind: "move", id: hit.id, start: p, dx: 0, dy: 0 } : null;
+      if (!hit && e.pointerType === "touch") dragRef.current = { kind: "pan", x: e.clientX, y: e.clientY };
       // Off every annotation, Select drags a text selection (copy, or right-click → Highlight / Underline).
       if (hit) window.getSelection()?.removeAllRanges();
       else if (e.pointerType !== "touch") startTextSelectionDrag(e.nativeEvent);
@@ -139,6 +154,12 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
     if (!d) return;
+    if (d.kind === "pan") {
+      rootRef.current?.closest(".scroller")?.scrollBy(d.x - e.clientX, d.y - e.clientY);
+      d.x = e.clientX;
+      d.y = e.clientY;
+      return;
+    }
     const p = toPage(e.clientX, e.clientY);
     if (d.kind === "ink") {
       const events = e.nativeEvent.getCoalescedEvents?.() ?? [e.nativeEvent];
