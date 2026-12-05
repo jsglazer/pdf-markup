@@ -17,7 +17,7 @@ import {
   type Quad,
 } from "../annotations/model";
 import type { AnnotState, AnnotTextEdit, DocumentController, Mode } from "../controller/documentController";
-import { caretInPage, startTextSelectionDrag } from "./textSelection";
+import { caretInPage, selectWordAt, startTextSelectionDrag } from "./textSelection";
 import { CANCEL_ANNOT_DRAG_EVENT } from "./inputRouting";
 import type { Point, Rect, Size } from "../geometry/coords";
 import type { PdfDocumentSource } from "../pdf/pdfSource";
@@ -214,6 +214,10 @@ export function AnnotationLayer({ controller, source, page, sizePt, zoom, mode, 
       controller.beginAnnotText(hit.kind, page, { x: hit.rect.x, y: hit.rect.y }, hit.id);
     } else if (!hit && controller.markupElementAt(page, at, HIT_SLOP_PX / zoom)) {
       controller.setMode("markup", page); // double-click on Excalidraw markup opens Markup on its page
+    } else if (!hit || isTextMarkup(hit.kind)) {
+      // Double-click a word selects it (Update009), also over a highlight: then a colour or the right-click menu marks it.
+      controller.selectAnnot(null);
+      selectWordAt(e.clientX, e.clientY);
     }
   };
 

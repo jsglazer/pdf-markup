@@ -114,6 +114,19 @@ export class ZoomController {
     return this.clamp((viewportWidth - 2 * marginPx) / maxPageWidthPt);
   }
 
+  /** Fit Page (Update009): the scale at which a whole page (plus the gaps above and below it, `gapPt` each) fits the viewport, and the widest page fits its width. */
+  fitPageScale(viewportWidth: number, viewportHeight: number, maxPageWidthPt: number, pageHeightPt: number, gapPt: number, marginPx = 16): number {
+    const byWidth = this.fitWidthScale(viewportWidth, maxPageWidthPt, marginPx);
+    if (pageHeightPt <= 0) return byWidth;
+    return this.clamp(Math.min(byWidth, viewportHeight / (pageHeightPt + 2 * gapPt)));
+  }
+
+  /** Fit Text (Update009): the scale at which a text column `textWidthPt` wide fills the viewport width minus margins. */
+  fitTextScale(viewportWidth: number, textWidthPt: number, marginPx = 16): number {
+    if (textWidthPt <= 0) return this.committed;
+    return this.clamp((viewportWidth - 2 * marginPx) / textWidthPt);
+  }
+
   private requireGesture(): ActiveGesture {
     if (!this.gesture) throw new Error("no zoom gesture in progress");
     return this.gesture;

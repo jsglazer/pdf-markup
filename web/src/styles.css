@@ -48,6 +48,8 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 .toolbar button, .toolbar select, .toolbar input { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: inherit; }
 .toolbar button.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .page-input { width: 3.5em; text-align: right; }
+/* Update009: the printed (nominal) page number next to the real one. */
+.page-label { margin-left: 4px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Sidebar (Update004): Bookmarks / Outline / Annotations / Markup to the left of the document. */
 .workspace { flex: 1; display: flex; min-height: 0; position: relative; }
 .sidebar { width: 270px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--bar); border-right: 1px solid var(--border); font-size: 13px; }

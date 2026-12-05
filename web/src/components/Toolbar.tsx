@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Mode } from "../controller/documentController";
+import type { ZoomKind } from "./DocumentScroller";
+import { pageForInput, printedLabel } from "./pageNav";
 
 interface Props {
   /** The sidebar (Update004) toggle. */
@@ -10,6 +12,8 @@ interface Props {
   readOnly: boolean;
   currentPage: number;
   pageCount: number;
+  /** Printed page numbers from the PDF's page labels (Update009), or null. */
+  pageLabels: readonly string[] | null;
   exporting: boolean;
   /** Print (Update005): the flattened PDF is being prepared for the print dialog. */
   printing: boolean;
@@ -18,7 +22,7 @@ interface Props {
   onToggleAnnotate: () => void;
   annotateDisabledReason: string | null;
   onGoTo: (page: number) => void;
-  onZoom: (kind: "in" | "out" | "fit") => void;
+  onZoom: (kind: ZoomKind) => void;
   onExport: () => void;
   onPrint: () => void;
   /** null = hidden (not in markup mode). `editing` = kind of the selected equation / note, if any. */
@@ -29,6 +33,7 @@ interface Props {
 export function Toolbar(p: Props) {
   const [pageInput, setPageInput] = useState(String(p.currentPage));
   useEffect(() => setPageInput(String(p.currentPage)), [p.currentPage]);
+  const printed = printedLabel(p.pageLabels, p.currentPage);
 
   return (
     <div className="toolbar" role="toolbar">
@@ -51,8 +56,9 @@ export function Toolbar(p: Props) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          const n = Number(pageInput);
-          if (Number.isFinite(n)) p.onGoTo(n);
+          const n = pageForInput(pageInput, p.pageLabels, p.pageCount);
+          if (n !== null) p.onGoTo(n);
+          else setPageInput(String(p.currentPage));
         }}
       >
         <input
@@ -61,8 +67,14 @@ export function Toolbar(p: Props) {
           value={pageInput}
           onChange={(e) => setPageInput(e.target.value)}
           aria-label="Page number"
+          title="Page number (or a printed page number such as iv)"
         />
         <span className="page-count">/ {p.pageCount}</span>
+        {printed && (
+          <span className="page-label" title={`Printed page number ${printed}`}>
+            ({printed})
+          </span>
+        )}
       </form>
       <select
         className="page-list"
@@ -73,6 +85,7 @@ export function Toolbar(p: Props) {
         {Array.from({ length: p.pageCount }, (_, i) => (
           <option key={i + 1} value={i + 1}>
             Page {i + 1}
+            {printedLabel(p.pageLabels, i + 1) ? ` (${printedLabel(p.pageLabels, i + 1)})` : ""}
           </option>
         ))}
       </select>
@@ -83,7 +96,15 @@ export function Toolbar(p: Props) {
       <button type="button" onClick={() => p.onZoom("out")} aria-label="Zoom out">
         −
       </button>
-      <button type="button" onClick={() => p.onZoom("fit")}>Fit width</button>
+      <button type="button" onClick={() => p.onZoom("fit")} title="Fit the page width to the window">
+        Fit width
+      </button>
+      <button type="button" onClick={() => p.onZoom("fitPage")} title="Fit the whole page in the window">
+        Fit page
+      </button>
+      <button type="button" onClick={() => p.onZoom("fitText")} title="Fit the width of the text (not the page borders) to the window">
+        Fit text
+      </button>
       <button type="button" onClick={() => p.onZoom("in")} aria-label="Zoom in">
         +
       </button>

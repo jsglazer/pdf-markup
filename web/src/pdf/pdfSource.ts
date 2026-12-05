@@ -33,6 +33,8 @@ export interface PdfPageHandle {
 export interface PdfDocumentSource {
   /** Displayed size (rotation applied) of each page, in PDF points; index i = page i+1. */
   readonly pageSizes: readonly Size[];
+  /** The printed (nominal) page numbers from the PDF's page labels (Update009), index i = page i+1; absent when the PDF has none. */
+  readonly pageLabels?: readonly string[] | null;
   getPage(pageNumber: number): Promise<PdfPageHandle>;
   /** The document outline as PDF.js reads it (read-only; used when pdf-lib cannot take the file). Optional for fakes. */
   getOutline?(): Promise<OutlineItem[]>;

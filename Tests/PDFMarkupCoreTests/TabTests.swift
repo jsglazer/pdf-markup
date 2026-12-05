@@ -22,6 +22,24 @@ struct DocumentTabsTests {
         #expect(!tabs.isSideBySide)
     }
 
+    @Test func draggingATabMovesItToTheTargetsPosition() {
+        var tabs = DocumentTabs()
+        let a = request("a"), b = request("b"), c = request("c")
+        tabs.open(a)
+        tabs.open(b)
+        tabs.open(c)
+        tabs.show(b.id)
+        tabs.move(a.id, to: c.id) // rightward: lands after the target
+        #expect(tabs.tabs.map(\.id) == [b.id, c.id, a.id])
+        tabs.move(a.id, to: b.id) // leftward: lands before the target
+        #expect(tabs.tabs.map(\.id) == [a.id, b.id, c.id])
+        tabs.move(a.id, to: a.id)
+        tabs.move(UUID(), to: a.id)
+        #expect(tabs.tabs.map(\.id) == [a.id, b.id, c.id])
+        #expect(tabs.focusedID == b.id) // focus and panes do not change
+        #expect(tabs.mainID == b.id)
+    }
+
     @Test func aPDFAlreadyOpenIsShownNotOpenedTwice() {
         var tabs = DocumentTabs()
         let a = request("a"), b = request("b")

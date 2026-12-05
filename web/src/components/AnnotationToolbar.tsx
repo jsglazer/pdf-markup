@@ -1,10 +1,12 @@
-import { cssColor, FREETEXT_SIZES, INK_WIDTHS, PALETTE, sameColor, type AnnotKind } from "../annotations/model";
+import { cssColor, FREETEXT_SIZES, INK_WIDTHS, isTextMarkup, PALETTE, sameColor, type AnnotKind } from "../annotations/model";
 import type { AnnotState, AnnotTool } from "../controller/documentController";
 
 interface Props {
   annot: AnnotState;
   /** Kind of the selected annotation, if any (its colour / size controls show). */
   selectedKind: AnnotKind | null;
+  /** PDF text is selected (Update009): a colour marks it, with the Highlight / Underline / Strike tool, or a highlight under the other tools. */
+  textSelected: boolean;
   onTool: (tool: AnnotTool) => void;
   onColor: (color: (typeof PALETTE)[number]["color"]) => void;
   onInkWidth: (w: number) => void;
@@ -28,13 +30,22 @@ const TOOLS: { tool: AnnotTool; label: string; title: string }[] = [
 /** Second toolbar row in Annotate mode: tools, colours, pen width / text size, undo, delete. */
 export function AnnotationToolbar(p: Props) {
   const { annot, selectedKind } = p;
-  const colorKind: AnnotKind | null = selectedKind ?? (annot.tool === "select" ? null : annot.tool);
+  const selectionKind: AnnotKind = isTextMarkup(annot.tool) ? annot.tool : "highlight";
+  const colorKind: AnnotKind | null = p.textSelected ? selectionKind : (selectedKind ?? (annot.tool === "select" ? null : annot.tool));
   const current = colorKind ? annot.colors[colorKind] : null;
   const showWidth = selectedKind === "ink" || (!selectedKind && annot.tool === "ink");
   const showSize = selectedKind === "freetext" || (!selectedKind && annot.tool === "freetext");
 
   return (
-    <div className="toolbar annot-toolbar" role="toolbar" aria-label="Annotation tools">
+    <div
+      className="toolbar annot-toolbar"
+      role="toolbar"
+      aria-label="Annotation tools"
+      onMouseDown={(e) => {
+        // Buttons keep the PDF text selection (Update009): select text, then a tool, then a colour.
+        if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+      }}
+    >
       {TOOLS.map((t) => (
         <button
           key={t.tool}
@@ -53,7 +64,7 @@ export function AnnotationToolbar(p: Props) {
           key={c.name}
           type="button"
           className={`swatch${current && sameColor(current, c.color) ? " active" : ""}`}
-          title={c.name}
+          title={p.textSelected ? `${c.name}: ${selectionKind === "highlight" ? "highlight" : selectionKind === "underline" ? "underline" : "strike through"} the selected text` : c.name}
           aria-label={c.name}
           disabled={!colorKind}
           style={{ ["--swatch" as string]: cssColor(c.color) }}

@@ -6,6 +6,7 @@ import type { PdfDocumentSource } from "../pdf/pdfSource";
 import type { Scheduler } from "../sidecar/sceneStore";
 import {
   computeLayout,
+  PAGE_GAP_PT,
   pageWithLargestVisibleArea,
   renderWindow,
   scrollTopForPage,
@@ -15,6 +16,13 @@ import { CANCEL_ANNOT_DRAG_EVENT, FingerPan, noteStylus, routePointer, routeWhee
 import type { PreviewCache } from "./previewCache";
 import type { EquationRenderer } from "../equations/equation";
 import type { SearchHighlights } from "./FindBar";
+import { textColumn } from "./pageNav";
+
+/** Toolbar zoom: in / out, Fit Width, and (Update009) Fit Page and Fit Text. */
+export type ZoomKind = "in" | "out" | "fit" | "fitPage" | "fitText";
+
+/** Margin kept on each side by Fit Width / Fit Text, in screen pixels. */
+const FIT_MARGIN_PX = 16;
 
 /** After scrolling settles in markup mode, the live instance follows the most visible page (D5). */
 export const ACTIVE_PAGE_SETTLE_MS = 150;
@@ -29,9 +37,9 @@ interface Props {
   sceneEpoch: number;
   previewCache: PreviewCache;
   scheduler: Scheduler;
-  zoomCommand: { kind: "in" | "out" | "fit"; nonce: number } | null;
-  /** `y`: points from the top of the page to bring into view (an annotation in the sidebar). */
-  navigateTo: { page: number; y?: number; nonce: number } | null;
+  zoomCommand: { kind: ZoomKind; nonce: number } | null;
+  /** `y`: points from the top of the page to bring into view (an annotation in the sidebar). `end`: scroll to the very end of the document (End / ⌘↓). */
+  navigateTo: { page: number; y?: number; end?: boolean; nonce: number } | null;
   onCurrentPageChange: (page: number) => void;
   equations: EquationRenderer;
   annot: AnnotState;
@@ -75,11 +83,22 @@ export function DocumentScroller(props: Props) {
     return () => ro.disconnect();
   }, []);
 
-  // Initial fit-to-width.
+  /** The viewport size as it is now (the `viewport` state can lag one render behind the first layout). */
+  const viewportNow = () => {
+    const el = scrollerRef.current;
+    return { width: el?.clientWidth || viewport.width, height: el?.clientHeight || viewport.height };
+  };
+
+  /** Scale at which `page` fits whole in the viewport (Fit Page). */
+  const fitPageScaleFor = (page: number) => {
+    const vp = viewportNow();
+    return zoom.fitPageScale(vp.width, vp.height, maxPageWidth, source.pageSizes[page - 1]?.height ?? 0, PAGE_GAP_PT, FIT_MARGIN_PX);
+  };
+
+  // Initial fit: the whole first page (Fit Page is the default on open, Update009).
   useEffect(() => {
     if (fitted || maxPageWidth <= 0) return;
-    const target = zoom.fitWidthScale(viewport.width, maxPageWidth);
-    zoom.zoomTo(target, { x: 0, y: 0 }, { left: 0, top: 0 });
+    zoom.zoomTo(fitPageScaleFor(1), { x: 0, y: 0 }, { left: 0, top: 0 });
     setScale(zoom.scale);
     setFitted(true);
   }, [fitted, maxPageWidth, viewport.width, zoom]);
@@ -92,31 +111,88 @@ export function DocumentScroller(props: Props) {
     pendingScroll.current = null;
     el.scrollLeft = target.left;
     el.scrollTop = target.top;
-    setScrollTop(target.top);
+    setScrollTop(el.scrollTop);
   }, [scale]);
+
+  /** Commits `next` (already applied to the ZoomController) and scrolls to `scroll` once the stack is re-laid out. */
+  const applyZoom = (next: number, scroll: ScrollPosition) => {
+    const el = scrollerRef.current;
+    if (next === scale) {
+      // Same scale: no re-layout, so scroll now.
+      if (el) {
+        el.scrollLeft = scroll.left;
+        el.scrollTop = scroll.top;
+        setScrollTop(el.scrollTop);
+      }
+      return;
+    }
+    pendingScroll.current = scroll;
+    setScale(next);
+  };
 
   const commitZoom = (target: number, anchor: { x: number; y: number }) => {
     const el = scrollerRef.current;
     const scroll = { left: el?.scrollLeft ?? 0, top: el?.scrollTop ?? 0 };
     const commit = zoom.zoomTo(target, anchor, scroll);
-    pendingScroll.current = commit.scroll;
-    setScale(commit.scale);
+    applyZoom(commit.scale, commit.scroll);
+  };
+
+  /** The page with the largest visible area right now. */
+  const pageShowing = () => {
+    const el = scrollerRef.current;
+    return pageWithLargestVisibleArea(layout, { scrollTop: el?.scrollTop ?? scrollTop, height: viewportNow().height }) ?? 1;
   };
 
   // Toolbar zoom commands.
   useEffect(() => {
     if (!props.zoomCommand) return;
-    const center = { x: viewport.width / 2, y: viewport.height / 2 };
-    if (props.zoomCommand.kind === "fit") commitZoom(zoom.fitWidthScale(viewport.width, maxPageWidth), { x: 0, y: 0 });
-    else commitZoom(zoom.scale * (props.zoomCommand.kind === "in" ? 1.25 : 0.8), center);
+    const { kind } = props.zoomCommand;
+    const vp = viewportNow();
+    if (kind === "fit") {
+      commitZoom(zoom.fitWidthScale(vp.width, maxPageWidth, FIT_MARGIN_PX), { x: 0, y: 0 });
+    } else if (kind === "fitPage") {
+      // Fit Page: the page showing, whole, at the top of the viewport.
+      const page = pageShowing();
+      const next = zoom.zoomTo(fitPageScaleFor(page), { x: 0, y: 0 }, { left: 0, top: 0 }).scale;
+      applyZoom(next, { left: 0, top: scrollTopForPage(computeLayout(source.pageSizes, next), page) });
+    } else if (kind === "fitText") {
+      // Fit Text: the text column of the page showing fills the width (the page margins scroll out of view).
+      const page = pageShowing();
+      const el = scrollerRef.current;
+      const before = layout.slots[page - 1];
+      const offsetInPage = before && el ? (el.scrollTop - before.top) / layout.scale : 0;
+      let cancelled = false;
+      const size = source.pageSizes[page - 1];
+      void (source.getTextRuns?.(page) ?? Promise.resolve([])).then((runs) => {
+        if (cancelled || !size) return;
+        const column = textColumn(runs, size.width);
+        if (!column) {
+          commitZoom(zoom.fitWidthScale(vp.width, maxPageWidth, FIT_MARGIN_PX), { x: 0, y: 0 });
+          return;
+        }
+        const next = zoom.zoomTo(zoom.fitTextScale(vp.width, column.right - column.left, FIT_MARGIN_PX), { x: 0, y: 0 }, { left: 0, top: 0 }).scale;
+        const slot = computeLayout(source.pageSizes, next).slots[page - 1];
+        if (!slot) return;
+        applyZoom(next, {
+          left: Math.max(0, slot.left + column.left * next - FIT_MARGIN_PX),
+          top: Math.max(0, slot.top + offsetInPage * next),
+        });
+      });
+      return () => {
+        cancelled = true;
+      };
+    } else {
+      commitZoom(zoom.scale * (kind === "in" ? 1.25 : 0.8), { x: vp.width / 2, y: vp.height / 2 });
+    }
   }, [props.zoomCommand?.nonce]);
 
   // Page navigation.
   useEffect(() => {
     const el = scrollerRef.current;
     if (!props.navigateTo || !el) return;
-    const { page, y } = props.navigateTo;
-    el.scrollTop = scrollTopForPage(layout, page) + (y !== undefined ? Math.max(0, y * layout.scale - el.clientHeight / 4) : 0);
+    const { page, y, end } = props.navigateTo;
+    if (end) el.scrollTop = el.scrollHeight;
+    else el.scrollTop = scrollTopForPage(layout, page) + (y !== undefined ? Math.max(0, y * layout.scale - el.clientHeight / 4) : 0);
     setScrollTop(el.scrollTop);
   }, [props.navigateTo?.nonce]);
 

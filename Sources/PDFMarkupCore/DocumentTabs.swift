@@ -101,6 +101,15 @@ public struct DocumentTabs: Equatable {
         if next != index { show(tabs[next].id) }
     }
 
+    // MARK: Reordering
+
+    /// Drag to reorder (Update009): moves tab `id` to the position of tab `target`; the tabs between shift over by one. Panes and focus are unchanged.
+    public mutating func move(_ id: UUID, to target: UUID) {
+        guard id != target, let from = tabs.firstIndex(where: { $0.id == id }), let to = tabs.firstIndex(where: { $0.id == target }) else { return }
+        let tab = tabs.remove(at: from)
+        tabs.insert(tab, at: to)
+    }
+
     // MARK: Side by side
 
     /// The focused tab on the left and `id` on the right.

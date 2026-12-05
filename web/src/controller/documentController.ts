@@ -367,6 +367,15 @@ export class DocumentController {
     for (const part of parts) this.addTextMarkup(part.page, kind, part.quads);
   }
 
+  /**
+   * Annotate mode, a colour clicked while PDF text is selected (Update009): marks the selection with `kind` in `color`, and makes `color` that tool's colour from now on.
+   */
+  markSelectionWithColor(kind: TextMarkupKind, color: RGB, parts: readonly { page: number; quads: readonly Quad[] }[]): void {
+    if (!this.state.annot.available) return;
+    this.patchAnnot({ colors: { ...this.state.annot.colors, [kind]: color } });
+    this.markSelection(kind, parts);
+  }
+
   annotationsFor(page: number): Annot[] {
     return this.annotStore?.forPage(page) ?? [];
   }

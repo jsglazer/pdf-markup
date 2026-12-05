@@ -5,7 +5,7 @@ import SwiftUI
 import AppKit
 #endif
 
-/// The tab bar over the documents (Update007): one tab per open PDF, the focused one highlighted and the one in the other pane (side by side) marked. Click a tab to show it in the focused pane; × or ⌘W closes it; its context menu puts it side by side. The + menu opens another PDF.
+/// The tab bar over the documents (Update007): one tab per open PDF, the focused one highlighted and the one in the other pane (side by side) marked. Click a tab to show it in the focused pane; × or ⌘W closes it; its context menu puts it side by side; drag it onto another tab to reorder (Update009). The + menu opens another PDF.
 struct TabBar: View {
     @Bindable var library: LibraryModel
 
@@ -43,6 +43,8 @@ private struct TabItem: View {
     @Bindable var library: LibraryModel
     let tab: LibraryModel.OpenRequest
     @State private var hovering = false
+    /// Another tab is being dragged over this one (Update009).
+    @State private var dropTargeted = false
 
     private var tabs: DocumentTabs { library.tabs }
     private var isFocused: Bool { tabs.focusedID == tab.id }
@@ -74,8 +76,26 @@ private struct TabItem: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(isFocused ? Color.accentColor.opacity(0.22) : isInOtherPane ? Color.secondary.opacity(0.16) : hovering ? Color.secondary.opacity(0.08) : .clear)
         )
+        .overlay(alignment: .leading) {
+            if dropTargeted {
+                Capsule().fill(Color.accentColor).frame(width: 3).padding(.vertical, 2)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 6))
         .onTapGesture { library.tabs.show(tab.id) }
+        // Drag to reorder (Update009): the dragged tab takes this tab's place.
+        .draggable(tab.id.uuidString) {
+            Text(tab.pdfURL.deletingPathExtension().lastPathComponent)
+                .font(.callout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.22)))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            guard let dragged = items.first.flatMap(UUID.init(uuidString:)), library.tabs.tab(dragged) != nil, dragged != tab.id else { return false }
+            withAnimation(.easeInOut(duration: 0.15)) { library.tabs.move(dragged, to: tab.id) }
+            return true
+        } isTargeted: { dropTargeted = $0 }
         .onHover { hovering = $0 }
         .help(tab.pdfURL.path)
         .accessibilityAddTraits(isFocused ? [.isButton, .isSelected] : .isButton)

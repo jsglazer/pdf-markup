@@ -33,13 +33,16 @@ export const openPdfWithPdfjs: OpenPdf = async (input) => {
     pageSizes.push({ width: vp.width, height: vp.height });
     page.cleanup();
   }
-  return new PdfjsDocumentSource(doc, pageSizes, () => void task.destroy());
+  // Printed page numbers (Update009): the PDF's /PageLabels, when it has them.
+  const pageLabels = await doc.getPageLabels().catch(() => null);
+  return new PdfjsDocumentSource(doc, pageSizes, pageLabels && pageLabels.length === doc.numPages ? pageLabels : null, () => void task.destroy());
 };
 
 class PdfjsDocumentSource implements PdfDocumentSource {
   constructor(
     private readonly doc: pdfjs.PDFDocumentProxy,
     readonly pageSizes: readonly Size[],
+    readonly pageLabels: readonly string[] | null,
     private readonly destroyTask: () => void,
   ) {}
 

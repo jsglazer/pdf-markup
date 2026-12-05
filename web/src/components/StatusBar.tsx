@@ -1,4 +1,5 @@
 import type { Mode } from "../controller/documentController";
+import { printedLabel } from "./pageNav";
 
 const MODE_LABEL: Record<Mode, string> = { reading: "Reading", markup: "Markup", annotate: "Annotate" };
 
@@ -9,12 +10,14 @@ export function appVersion(win: unknown = typeof window === "undefined" ? undefi
 }
 
 /** The bottom info bar (Update007): page and mode on the left, the app version at the right end. */
-export function StatusBar(p: { page: number; pageCount: number; mode: Mode; readOnly: boolean }) {
+export function StatusBar(p: { page: number; pageCount: number; mode: Mode; readOnly: boolean; pageLabels?: readonly string[] | null }) {
   const version = appVersion();
+  const printed = printedLabel(p.pageLabels, p.page);
   return (
     <footer className="statusbar" role="status">
       <span className="statusbar-page">
         Page {p.page} of {p.pageCount}
+        {printed ? ` (printed ${printed})` : ""}
       </span>
       <span className="statusbar-mode">
         {MODE_LABEL[p.mode]}

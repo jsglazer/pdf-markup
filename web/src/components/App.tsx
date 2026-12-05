@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { DocumentController } from "../controller/documentController";
 import type { Scheduler } from "../sidecar/sceneStore";
-import { DocumentScroller } from "./DocumentScroller";
+import { DocumentScroller, type ZoomKind } from "./DocumentScroller";
 import { PreviewCache, type PreviewRenderer } from "./previewCache";
 import { Toolbar } from "./Toolbar";
 import { RichDialog } from "./RichDialog";
@@ -11,7 +11,8 @@ import { DEFAULT_TEXT_SIZE } from "../../build/vendorPatches";
 import type { RichKind } from "../controller/documentController";
 import { StatusBar } from "./StatusBar";
 import type { EquationRenderer } from "../equations/equation";
-import type { Quad } from "../annotations/model";
+import { isTextMarkup, type Quad, type RGB } from "../annotations/model";
+import { navKey } from "./pageNav";
 import { pdfTextSelection, pointInRange, selectionQuads } from "./textSelection";
 import { Sidebar, type SidebarTab } from "./Sidebar";
 import { FindBar, searchHighlights, useFind } from "./FindBar";
@@ -37,13 +38,15 @@ interface Props {
 export function App({ controller, scheduler, renderPreview, equations }: Props) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
   const [currentPage, setCurrentPage] = useState(1);
-  const [zoomCommand, setZoomCommand] = useState<{ kind: "in" | "out" | "fit"; nonce: number } | null>(null);
+  const [zoomCommand, setZoomCommand] = useState<{ kind: ZoomKind; nonce: number } | null>(null);
   const [richDialog, setRichDialog] = useState<{ kind: RichKind; source: string; editId: string | null } | null>(null);
-  const [navigateTo, setNavigateTo] = useState<{ page: number; y?: number; nonce: number } | null>(null);
+  const [navigateTo, setNavigateTo] = useState<{ page: number; y?: number; end?: boolean; nonce: number } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("bookmarks");
   const [renameRequest, setRenameRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [textMenu, setTextMenu] = useState<TextMenu | null>(null);
+  /** PDF text is selected (Update009): the Annotate colour swatches then mark it. */
+  const [textSelected, setTextSelected] = useState(false);
   const source = state.phase === "ready" ? controller.pdfSource : null;
   // One preview cache per opened document (keyed by the PDF source instance).
   const previewCache = useMemo(() => new PreviewCache(renderPreview), [renderPreview, source]);
@@ -101,6 +104,13 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
       if (e.key !== "Escape" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      // Annotate (Update009): Esc first clears a PDF text selection.
+      if (mode === "annotate" && pdfTextSelection()) {
+        e.preventDefault();
+        e.stopPropagation();
+        window.getSelection()?.removeAllRanges();
+        return;
+      }
       if (controller.escape()) {
         e.preventDefault();
         e.stopPropagation();
@@ -150,6 +160,55 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
       setNavigateTo((prev) => ({ page: clamped, y, nonce: (prev?.nonce ?? 0) + 1 }));
     },
     [state.pageSizes.length],
+  );
+
+  // Update009: Home / ⌘↑ go to the top of the file, End / ⌘↓ to the end, ⌥↑ / ⌥↓ one page up / down. Capture phase, so the live Excalidraw editor never takes them; fields and dialogs keep their keys.
+  const pageCount = state.pageSizes.length;
+  useEffect(() => {
+    if (dialogOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      const nav = navKey(e);
+      if (!nav) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (nav === "top") goTo(1);
+      else if (nav === "end") setNavigateTo((prev) => ({ page: pageCount || 1, end: true, nonce: (prev?.nonce ?? 0) + 1 }));
+      else goTo(currentPage + (nav === "nextPage" ? 1 : -1));
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [dialogOpen, goTo, currentPage, pageCount]);
+
+  // Update009: track whether PDF text is selected, so the Annotate colours can mark it.
+  useEffect(() => {
+    if (mode !== "annotate") {
+      setTextSelected(false);
+      return;
+    }
+    const onChange = () => setTextSelected(pdfTextSelection() !== null);
+    onChange();
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  }, [mode]);
+
+  /** A colour swatch in Annotate: with PDF text selected it marks the text (Update009), otherwise it sets the tool's colour and recolours the selected annotation. */
+  const onAnnotColor = useCallback(
+    (color: RGB) => {
+      const range = pdfTextSelection();
+      if (range) {
+        const tool = controller.getState().annot.tool;
+        const parts = selectionQuads(range, pageSizes.map((s) => s.width));
+        if (parts.length > 0) {
+          controller.markSelectionWithColor(isTextMarkup(tool) ? tool : "highlight", color, parts);
+          window.getSelection()?.removeAllRanges();
+          return;
+        }
+      }
+      controller.setAnnotColor(color);
+    },
+    [controller, pageSizes],
   );
 
   // ⌘D: bookmark the page showing, and open the sidebar on it to name it (Update004).
@@ -238,6 +297,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         readOnly={state.readOnly}
         currentPage={currentPage}
         pageCount={state.pageSizes.length}
+        pageLabels={source.pageLabels ?? null}
         exporting={state.exporting}
         printing={state.printing}
         onToggleMode={() =>
@@ -264,7 +324,8 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
           annot={state.annot}
           selectedKind={state.annot.selectedId ? (controller.annotation(state.annot.selectedId)?.kind ?? null) : null}
           onTool={controller.setAnnotTool}
-          onColor={controller.setAnnotColor}
+          textSelected={textSelected}
+          onColor={onAnnotColor}
           onInkWidth={controller.setInkWidth}
           onTextSize={controller.setTextSize}
           onUndo={controller.undoAnnot}
@@ -353,7 +414,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
           search={highlights}
         />
       </div>
-      <StatusBar page={currentPage} pageCount={state.pageSizes.length} mode={state.mode} readOnly={state.readOnly} />
+      <StatusBar page={currentPage} pageCount={state.pageSizes.length} pageLabels={source.pageLabels ?? null} mode={state.mode} readOnly={state.readOnly} />
     </div>
   );
 }
