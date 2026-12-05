@@ -15,6 +15,7 @@ import type { Quad } from "../annotations/model";
 import { pdfTextSelection, pointInRange, selectionQuads } from "./textSelection";
 import { Sidebar, type SidebarTab } from "./Sidebar";
 import { FindBar, searchHighlights, useFind } from "./FindBar";
+import { copyPlainText, unwrappedSelectionText } from "./unwrapCopy";
 
 /** Below this window width the sidebar floats over the document and closes after a jump (iPhone). */
 const NARROW_PX = 640;
@@ -109,7 +110,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
     return () => window.removeEventListener("keydown", onKey, true);
   }, [mode, dialogOpen, controller]);
 
-  // Right-click on selected PDF text (any mode): Copy / Highlight / Underline. Capture phase on window so
+  // Right-click on selected PDF text (any mode): Copy / Copy Unwrapped / Highlight / Underline. Capture phase on window so
   // Excalidraw's own context menu never opens over a text selection. ⌘C on selected PDF text is kept away
   // from Excalidraw's copy handler so the browser copies the text.
   const { pageSizes } = state;
@@ -124,11 +125,22 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
     const onCopy = (e: ClipboardEvent) => {
       if (pdfTextSelection()) e.stopPropagation();
     };
+    // ⇧⌘C on selected PDF text: Copy Unwrapped (Update008). Capture phase, ahead of Excalidraw's keys.
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.code !== "KeyC") return;
+      const range = pdfTextSelection();
+      if (!range) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) copyPlainText(unwrappedSelectionText(range));
+    };
     window.addEventListener("contextmenu", onContextMenu, true);
     window.addEventListener("copy", onCopy, true);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("contextmenu", onContextMenu, true);
       window.removeEventListener("copy", onCopy, true);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [pageSizes]);
 
@@ -389,12 +401,19 @@ function TextContextMenu(p: { menu: TextMenu; canAnnotate: boolean; onClose: () 
     if (!ok) void navigator.clipboard?.writeText(menu.range.toString()).catch(() => undefined);
     onClose();
   };
-  const left = Math.min(menu.x, window.innerWidth - 170);
-  const top = Math.min(menu.y, window.innerHeight - 120);
+  const copyUnwrapped = () => {
+    copyPlainText(unwrappedSelectionText(menu.range));
+    onClose();
+  };
+  const left = Math.min(menu.x, window.innerWidth - 190);
+  const top = Math.min(menu.y, window.innerHeight - 150);
   return (
     <div className="text-menu" role="menu" style={{ left, top }} onPointerDown={(e) => e.preventDefault()}>
       <button type="button" role="menuitem" onClick={copy}>
         Copy
+      </button>
+      <button type="button" role="menuitem" onClick={copyUnwrapped}>
+        Copy Unwrapped<span className="text-menu-key">⇧⌘C</span>
       </button>
       <button type="button" role="menuitem" disabled={!p.canAnnotate || menu.parts.length === 0} onClick={() => p.onMark("highlight")}>
         Highlight
