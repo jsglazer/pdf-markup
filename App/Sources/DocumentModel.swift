@@ -26,7 +26,9 @@ final class DocumentModel {
     private(set) var isPrinting = false
     var alertMessage: String?
     /// iOS: Markup was chosen for a PDF whose folder is not granted; the screen opens the folder picker.
-    var onMarkupNeedsFolder: (() -> Void)?
+    @ObservationIgnored var onMarkupNeedsFolder: (() -> Void)?
+    /// The user clicked or tapped into this document (Update007: the focused pane of a side-by-side pair).
+    @ObservationIgnored var onFocus: (() -> Void)?
 
     @ObservationIgnored private let environment: AppEnvironment
     @ObservationIgnored private let plan: SidecarAccessPlan
@@ -61,6 +63,7 @@ final class DocumentModel {
 
     func load() async {
         guard controller == nil, !isClosed else { return }
+        AppLog.document.info("opening a document")
         do {
             // Coordinated read + SHA-256, both off the main actor: for an online-only Dropbox file this
             // blocks while the File Provider downloads it; the UI shows the loading state meanwhile.
@@ -81,8 +84,10 @@ final class DocumentModel {
             let session = DocumentSession(document: document, store: store, legacy: environment.legacySidecars, ring: environment.ring, pdfFile: pdfFile)
 
             let webView = MarkupWebViewFactory.make(
-                schemeHandler: schemeHandler, transport: transport, navigationDelegate: navigationDelegate, profileCSS: profileCSS
+                schemeHandler: schemeHandler, transport: transport, navigationDelegate: navigationDelegate, profileCSS: profileCSS,
+                onFocus: { [weak self] in self?.onFocus?() }
             )
+            AppLog.document.info("PDF read and hashed (\(loaded.data.count, privacy: .public) bytes)")
             let pdfURLForWeb = schemeHandler.register(pdf: loaded.data)
             let controller = DocumentBridgeController(
                 session: session,
@@ -115,6 +120,8 @@ final class DocumentModel {
             self.controller = controller
             self.webView = webView
             Self.openDocuments.register(self) { [weak self] in await self?.close() }
+            // Read the sidecar while WebKit loads the page, so the page's `ready` is answered at once instead of showing "Waiting for document…" for the length of the read (Update007).
+            controller.prefetchOpen()
             await MarkupWebViewFactory.load(webView)
             if phase == .loading { phase = .ready }
         } catch {
@@ -194,14 +201,18 @@ final class DocumentModel {
     /// The web view takes keyboard focus first, so typing goes into the find field the web core focuses.
     func requestFind(_ action: FindAction) {
         guard phase == .ready else { return }
-        if let webView {
-            #if os(macOS)
-            webView.window?.makeFirstResponder(webView)
-            #else
-            webView.becomeFirstResponder()
-            #endif
-        }
+        focusWebView()
         controller?.requestFind(action)
+    }
+
+    /// Gives this document's web view the keyboard focus (a tab was chosen in the tab bar, Update007).
+    func focusWebView() {
+        guard let webView, webView.window != nil else { return }
+        #if os(macOS)
+        if webView.window?.firstResponder !== webView { webView.window?.makeFirstResponder(webView) }
+        #else
+        if !webView.isFirstResponder { webView.becomeFirstResponder() }
+        #endif
     }
 
     /// The flattened PDF (markup drawn in, native annotations kept) goes to the system print dialog.

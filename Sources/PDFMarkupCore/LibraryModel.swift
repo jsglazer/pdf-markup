@@ -31,7 +31,8 @@ public final class LibraryModel {
     @ObservationIgnored private let recentStore: RecentFilesStore
     public private(set) var recentFiles: [RecentFile] = []
     public private(set) var roots: [URL] = []
-    public var openDocument: OpenRequest?
+    /// The open documents (Update007): tabs, the side-by-side pair, and the focused pane.
+    public var tabs = DocumentTabs()
     public var errorMessage: String?
 
     public enum ImportKind: Sendable { case pdf, folder }
@@ -57,12 +58,13 @@ public final class LibraryModel {
         roots = rootStore.roots()
     }
 
-    /// Entry point for a PDF chosen in the file importer or the recents list.
+    /// Entry point for a PDF chosen in the file importer, the recents list or Finder / Files.
     /// Opens at once in every case; `.needsGrant` (iOS) defers the folder picker to the first Markup.
-    public func open(_ pdfURL: URL, startInMarkup: Bool = false) {
+    /// A PDF already open in a tab is shown there; `reload` (after a folder grant) reopens it in place.
+    public func open(_ pdfURL: URL, startInMarkup: Bool = false, reload: Bool = false) {
         rememberRecent(pdfURL)
         let plan = SidecarAccessPlanner.plan(pdfURL: pdfURL, roots: rootStore, relatedItemsAllowed: relatedItemsAllowed)
-        openDocument = OpenRequest(pdfURL: pdfURL, plan: plan, startInMarkup: startInMarkup)
+        tabs.open(OpenRequest(pdfURL: pdfURL, plan: plan, startInMarkup: startInMarkup), replacing: reload || startInMarkup)
     }
 
     /// - Parameter startsMarkup: the reopened PDF goes straight into Markup.
@@ -115,7 +117,7 @@ public final class LibraryModel {
                 // The granted folder does not contain the PDF: reopen it without Markup.
                 errorMessage = Self.markupNeedsFolder(pdfURL) + " “\(folder.lastPathComponent)” does not contain it."
             }
-            open(pdfURL, startInMarkup: startInMarkup && covered)
+            open(pdfURL, startInMarkup: startInMarkup && covered, reload: true)
         }
     }
 

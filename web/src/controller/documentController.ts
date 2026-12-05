@@ -36,6 +36,8 @@ export type RichKind = "equation" | "markdown";
 
 /** What the single live editor exposes for equations / Markdown notes (implemented by the Excalidraw adapter). */
 export interface LiveEditorHandle {
+  /** Esc in Markup (Update007): switch to the selection tool when nothing is selected or being drawn. */
+  escapeToSelect(): boolean;
   insertRich(kind: RichKind, source: string): void;
   updateRich(id: string, source: string): void;
 }
@@ -254,6 +256,27 @@ export class DocumentController {
   // ---- equations & Markdown notes ---------------------------------------------------------------
 
   /** Registered by the live editor on mount (null on unmount). */
+  /**
+   * Esc (Update007). Annotate: deselect the selected annotation, or else switch to the Select tool. Markup: switch Excalidraw to its selection tool when nothing is selected or being drawn. Returns true when Esc was used here (the caller then stops the key).
+   */
+  escape = (): boolean => {
+    if (this.state.mode === "annotate") {
+      const { selectedId, tool, textEdit } = this.state.annot;
+      if (textEdit) return false;
+      if (selectedId) {
+        this.selectAnnot(null);
+        return true;
+      }
+      if (tool !== "select") {
+        this.setAnnotTool("select");
+        return true;
+      }
+      return false;
+    }
+    if (this.state.mode === "markup") return this.liveEditor?.escapeToSelect() ?? false;
+    return false;
+  };
+
   setLiveEditor = (handle: LiveEditorHandle | null): void => {
     this.liveEditor = handle;
     if (this.state.canInsertRich !== (handle !== null)) this.set({ canInsertRich: handle !== null });

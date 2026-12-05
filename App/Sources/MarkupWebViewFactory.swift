@@ -18,11 +18,21 @@ enum MarkupWebViewFactory {
 
     /// - Parameter profileCSS: the active DevStyle profile, in place before the page first renders
     ///   (later changes go through `DSWebInjector.apply`).
-    static func make(schemeHandler: AppSchemeHandler, transport: WebViewBridgeTransport, navigationDelegate: WKNavigationDelegate, profileCSS: String = "") -> WKWebView {
+    /// - Parameter onFocus: the user clicked or tapped into the page (Update007: which pane has focus).
+    static func make(
+        schemeHandler: AppSchemeHandler, transport: WebViewBridgeTransport, navigationDelegate: WKNavigationDelegate,
+        profileCSS: String = "", onFocus: (@MainActor () -> Void)? = nil
+    ) -> WKWebView {
         let config = WKWebViewConfiguration()
         if !profileCSS.isEmpty {
             config.userContentController.addUserScript(DSWebInjector.userScript(css: profileCSS))
         }
+        // The app version for the web core's status bar (Update007), from the bundle that is running.
+        config.userContentController.addUserScript(WKUserScript(
+            source: versionScript(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         config.setURLSchemeHandler(schemeHandler, forURLScheme: AppSchemeHandler.scheme)
         config.userContentController.add(WeakScriptMessageHandler(transport), name: BridgeProtocol.handlerName)
         config.userContentController.addUserScript(WKUserScript(
@@ -36,7 +46,8 @@ enum MarkupWebViewFactory {
         config.dataDetectorTypes = []
         #endif
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = FocusReportingWebView(frame: .zero, configuration: config)
+        webView.onFocus = onFocus
         webView.navigationDelegate = navigationDelegate
         transport.webView = webView
         #if DEBUG
@@ -58,15 +69,79 @@ enum MarkupWebViewFactory {
         return webView
     }
 
-    /// Compiles the network-blocking rule list, installs it, then loads the app page.
+    /// Versioned: a change to `blockNetworkRules` must come with a new identifier, so a list compiled by an earlier version is never reused.
+    static let ruleListIdentifier = "pdfmarkup-block-network-1"
+
+    /// Installs the network-blocking rule list, then loads the app page. The compiled list is kept by WebKit across launches and by this process, so only the first document ever opened pays for compiling it.
     static func load(_ webView: WKWebView) async {
-        if let store = WKContentRuleListStore.default(),
-           let rules = try? await store.compileContentRuleList(forIdentifier: "pdfmarkup-block-network", encodedContentRuleList: blockNetworkRules) {
+        if let rules = await blockNetworkRuleList() {
             webView.configuration.userContentController.add(rules)
         }
         webView.load(URLRequest(url: AppSchemeHandler.indexURL))
     }
+
+    private static var cachedRules: WKContentRuleList?
+
+    private static func blockNetworkRuleList() async -> WKContentRuleList? {
+        if let cachedRules { return cachedRules }
+        guard let store = WKContentRuleListStore.default() else { return nil }
+        var rules = try? await store.contentRuleList(forIdentifier: ruleListIdentifier)
+        if rules == nil {
+            rules = try? await store.compileContentRuleList(forIdentifier: ruleListIdentifier, encodedContentRuleList: blockNetworkRules)
+        }
+        cachedRules = rules
+        return rules
+    }
+
+    /// `window.__PDFMARKUP_VERSION__`, read once by the web core for its status bar.
+    static func versionScript(_ version: String) -> String {
+        let digitsAndDots = version.filter { $0.isNumber || $0 == "." }
+        return "window.__PDFMARKUP_VERSION__ = \"\(digitsAndDots)\";"
+    }
 }
+
+/// Reports when the user clicks or taps into the page, so the app knows which document has focus when two are side by side (Update007). macOS: the web view becomes first responder on a click. iOS: a tap recognizer that never cancels or delays the page's own touches (WebKit's content view, not the web view, is first responder there).
+@MainActor
+final class FocusReportingWebView: WKWebView {
+    var onFocus: (@MainActor () -> Void)?
+
+    #if os(macOS)
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { onFocus?() }
+        return became
+    }
+    #else
+    private lazy var focusTap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = FocusTapDelegate.shared
+        return tap
+    }()
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        addGestureRecognizer(focusTap)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    @objc private func tapped() { onFocus?() }
+    #endif
+}
+
+#if os(iOS)
+/// Lets the focus tap run alongside WebKit's own gesture recognizers.
+@MainActor
+private final class FocusTapDelegate: NSObject, UIGestureRecognizerDelegate {
+    static let shared = FocusTapDelegate()
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+#endif
 
 /// Only pdfmarkup:// (and about:blank) may load in the web view. Also reports a WebContent process
 /// crash (memory pressure on iPad with large PDFs, or a crash) so the document can recover.

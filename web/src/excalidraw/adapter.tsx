@@ -31,6 +31,7 @@ import { excalidrawViewState, type Rect, type Size } from "../geometry/coords";
 import { EXPORT_RASTER_SCALE, type RasterizePage } from "../export/flatten";
 import type { SidecarElement } from "../sidecar/schema";
 import type { LiveEditorHandle, RichKind, SelectedRich } from "../controller/documentController";
+import { isAppMenuKey } from "../components/appKeys";
 
 type SceneElements = Parameters<typeof exportToSvg>[0]["elements"];
 type SceneElement = SceneElements[number];
@@ -112,6 +113,21 @@ export function LiveMarkupLayer(props: LiveMarkupLayerProps) {
         : { kind: MARKDOWN_KIND, markdown: source.replace(/\s+$/, ""), color: st.currentItemStrokeColor, fontSize: st.currentItemFontSize };
     };
     const handle: LiveEditorHandle = {
+      escapeToSelect() {
+        const api = apiRef.current;
+        if (!api) return false;
+        const st = api.getAppState() as unknown as Record<string, unknown> & {
+          activeTool: { type: string };
+          selectedElementIds: Record<string, boolean>;
+        };
+        // Something to finish or dismiss first: Excalidraw's own Esc handles it (deselect, end editing).
+        const busy =
+          Object.values(st.selectedElementIds).some(Boolean) ||
+          ["newElement", "editingTextElement", "editingLinearElement", "openDialog", "openPopup", "openMenu", "contextMenu"].some((k) => st[k]);
+        if (busy || st.activeTool.type === "selection" || st.activeTool.type === "lasso") return false;
+        api.setActiveTool({ type: "selection" });
+        return true;
+      },
       insertRich(kind, source) {
         const api = apiRef.current;
         if (!api) return;
@@ -178,6 +194,11 @@ export function LiveMarkupLayer(props: LiveMarkupLayerProps) {
         }
       }}
       onKeyDownCapture={(e) => {
+        // The app's own shortcuts (⌘O Open, ⌘W Close Tab, ⌥⌘S Side by Side, ⌃Tab next tab: Update007) are kept from Excalidraw and not prevented, so WebKit hands them on to the app's menu.
+        if (isAppMenuKey(e.nativeEvent)) {
+          e.stopPropagation();
+          return;
+        }
         if (e.key === "Enter" && selectedRef.current && onEditRichRequest) {
           e.preventDefault();
           e.stopPropagation();

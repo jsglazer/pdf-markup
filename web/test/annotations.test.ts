@@ -1,5 +1,5 @@
 import { degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AnnotationStore } from "../src/annotations/annotationStore";
 import { boundsOfQuads, clampFreeTextWidth, freeTextRect, hitTest, lineStrip, mergeLineRects, newFreeTextWidth, quadFromRect, wrapText, type Annot } from "../src/annotations/model";
 import { AnnotatedPdf, AnnotationsUnavailableError, daColor } from "../src/annotations/pdfAnnotations";
@@ -382,6 +382,32 @@ describe("DocumentController: annotate mode", () => {
     expect(controller.annotationAt(1, { x: 400, y: 400 }, 2)).toBeNull();
     controller.openAnnotation(hit.id);
     expect(controller.getState()).toMatchObject({ mode: "annotate", annot: { tool: "select", selectedId: hit.id } });
+  });
+
+  it("Esc deselects, then switches to the Select tool; in Markup it asks the live editor (Update007)", async () => {
+    const { controller } = await boot(await makePdf());
+    expect(controller.escape()).toBe(false); // reading: not used
+    controller.setMode("annotate", 1);
+    expect(controller.escape()).toBe(false); // already on Select with nothing selected
+    controller.setAnnotTool("ink");
+    controller.addTextMarkup(1, "highlight", [quadFromRect({ x: 72, y: 100, width: 100, height: 12 })]);
+    const id = controller.annotationsFor(1)[0]!.id;
+    controller.selectAnnot(id);
+    expect(controller.escape()).toBe(true); // first Esc: deselect, tool kept
+    expect(controller.getState().annot).toMatchObject({ selectedId: null });
+    controller.setAnnotTool("ink");
+    expect(controller.escape()).toBe(true); // next Esc: Select tool
+    expect(controller.getState().annot.tool).toBe("select");
+
+    controller.setMode("markup", 1);
+    expect(controller.escape()).toBe(false); // no live editor mounted
+    let answer = true;
+    const handle = { escapeToSelect: vi.fn(() => answer), insertRich: vi.fn(), updateRich: vi.fn() };
+    controller.setLiveEditor(handle);
+    expect(controller.escape()).toBe(true);
+    answer = false;
+    expect(controller.escape()).toBe(false);
+    expect(handle.escapeToSelect).toHaveBeenCalledTimes(2);
   });
 
   it("finds Excalidraw markup under a point (double-click → Markup), using points for lines", async () => {

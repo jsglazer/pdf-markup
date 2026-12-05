@@ -35,6 +35,11 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 .app { display: flex; flex-direction: column; height: 100%; }
 .status { padding: 24px; }
 .status.error { color: var(--error); }
+/* Status bar (Update007), like DevTex's: page and mode on the left, the version dimmed at the right. */
+.statusbar { flex: none; display: flex; gap: 12px; align-items: center; padding: 2px 10px; border-top: 1px solid var(--border); background: var(--bar); color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.statusbar-page, .statusbar-version { font-variant-numeric: tabular-nums; }
+.statusbar-spacer { flex: 1; }
+.statusbar-version { opacity: 0.7; }
 .banner { padding: 6px 12px; background: #fff3cd; color: #5c4400; }
 .toolbar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: var(--bar); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .toolbar form { display: flex; align-items: center; gap: 4px; }

@@ -185,7 +185,8 @@ struct SessionIsolationTests {
     }
 
     @Test func aFlushRequestNeverOvertakesTheOpenDocumentReply() async throws {
-        let fixture = try ControllerFixture(flushTimeout: .milliseconds(100))
+        // 500 ms, not less: under a parallel test run a shorter timeout can expire before the queued flush is even sent, and the test would then fail on timing rather than on order.
+        let fixture = try ControllerFixture(flushTimeout: .milliseconds(500))
         fixture.transport.receiveFromWeb(.ready(protocolVersion: BridgeProtocol.version))
         _ = await fixture.controller.requestFlush(.background) // no drain in between
         let kinds = fixture.transport.sent.map { message -> String in
@@ -512,7 +513,7 @@ struct LibraryModelTests {
         try roots.addRoot(root)
         library.refresh()
         library.open(pdf)
-        guard case .sibling = library.openDocument?.plan else { Issue.record("expected sibling plan"); return }
+        guard case .sibling = library.tabs.focused?.plan else { Issue.record("expected sibling plan"); return }
         #expect(library.recentFiles.map(\.url.lastPathComponent) == ["week1.pdf"])
     }
 
@@ -520,15 +521,15 @@ struct LibraryModelTests {
         let ios = LibraryModel(roots: roots, recents: RecentFilesStore(defaults: defaults.defaults, codec: FakeBookmarkCodec()), relatedItemsAllowed: false)
         let pdf = try tmp.file("Elsewhere/deck.pdf")
         ios.open(pdf)
-        guard case let .needsGrant(folder) = ios.openDocument?.plan else { Issue.record("expected needsGrant plan"); return }
+        guard case let .needsGrant(folder) = ios.tabs.focused?.plan else { Issue.record("expected needsGrant plan"); return }
         #expect(folder.lastPathComponent == "Elsewhere")
-        #expect(ios.openDocument?.startInMarkup == false)
+        #expect(ios.tabs.focused?.startInMarkup == false)
     }
 
     @Test func onMacOSAPDFOutsideEveryRootUsesTheSidecarBesideItWithNoPrompt() throws {
         let mac = LibraryModel(roots: roots, recents: RecentFilesStore(defaults: defaults.defaults, codec: FakeBookmarkCodec()), relatedItemsAllowed: true)
         mac.open(try tmp.file("Elsewhere/deck.pdf"))
-        #expect(mac.openDocument?.plan == .relatedItem)
+        #expect(mac.tabs.focused?.plan == .relatedItem)
     }
 
     @Test func grantingTheFolderFromMarkupReopensInSiblingModeInMarkup() throws {
@@ -541,8 +542,8 @@ struct LibraryModelTests {
         #expect(ios.importDirectory?.lastPathComponent == "Elsewhere") // the picker starts in the PDF's folder
         ios.finishImport(.success(folder))
         #expect(ios.roots.count == 1)
-        guard case .sibling = ios.openDocument?.plan else { Issue.record("expected sibling plan"); return }
-        #expect(ios.openDocument?.startInMarkup == true)
+        guard case .sibling = ios.tabs.focused?.plan else { Issue.record("expected sibling plan"); return }
+        #expect(ios.tabs.focused?.startInMarkup == true)
     }
 
     @Test func grantingAFolderThatDoesNotContainThePDFSaysSoAndDoesNotStartMarkup() throws {
@@ -551,8 +552,8 @@ struct LibraryModelTests {
         let pdf = try tmp.file("Elsewhere/deck.pdf")
         ios.requestImport(.folder, reopening: pdf, startsMarkup: true)
         ios.finishImport(.success(other))
-        guard case .needsGrant = ios.openDocument?.plan else { Issue.record("expected needsGrant plan"); return }
-        #expect(ios.openDocument?.startInMarkup == false)
+        guard case .needsGrant = ios.tabs.focused?.plan else { Issue.record("expected needsGrant plan"); return }
+        #expect(ios.tabs.focused?.startInMarkup == false)
         #expect(ios.errorMessage?.contains("does not contain") == true)
     }
 

@@ -9,6 +9,7 @@ import { AnnotationToolbar } from "./AnnotationToolbar";
 import { AnnotTextDialog } from "./AnnotTextDialog";
 import { DEFAULT_TEXT_SIZE } from "../../build/vendorPatches";
 import type { RichKind } from "../controller/documentController";
+import { StatusBar } from "./StatusBar";
 import type { EquationRenderer } from "../equations/equation";
 import type { Quad } from "../annotations/model";
 import { pdfTextSelection, pointInRange, selectionQuads } from "./textSelection";
@@ -67,7 +68,7 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         : { kind, source: "", editId: null },
     );
 
-  // Annotate-mode keys: ⌫ deletes the selection, ⌘Z / ⇧⌘Z undo / redo, Esc deselects.
+  // Annotate-mode keys: ⌫ deletes the selection, ⌘Z / ⇧⌘Z undo / redo, Enter edits the text. (Esc is handled below for Annotate and Markup.)
   const { mode } = state;
   const textEditOpen = state.annot.textEdit !== null;
   useEffect(() => {
@@ -83,8 +84,6 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         controller.deleteSelectedAnnot();
-      } else if (e.key === "Escape") {
-        controller.selectAnnot(null);
       } else if (e.key === "Enter") {
         controller.editSelectedAnnotText();
       }
@@ -92,6 +91,23 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [mode, textEditOpen, controller]);
+
+  // Esc (Update007): in Annotate, deselect, then switch to the Select tool; in Markup, switch Excalidraw to its selection tool once nothing is selected (its own Esc deselects first). Capture phase, so Markup sees the state before Excalidraw's own Esc changes it. Fields and dialogs keep their Esc.
+  const dialogOpen = richDialog !== null;
+  useEffect(() => {
+    if ((mode !== "annotate" && mode !== "markup") || dialogOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (controller.escape()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [mode, dialogOpen, controller]);
 
   // Right-click on selected PDF text (any mode): Copy / Highlight / Underline. Capture phase on window so
   // Excalidraw's own context menu never opens over a text selection. ⌘C on selected PDF text is kept away
@@ -194,7 +210,8 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
     [goTo],
   );
 
-  if (state.phase === "waiting") return <div className="status">Waiting for document…</div>;
+  // "Waiting": the page is up and the app has not yet sent the document (it reads the markup file next to the PDF first, usually in well under a second). Shown only if that takes noticeably long (Update007).
+  if (state.phase === "waiting") return <DelayedStatus text="Waiting for document…" />;
   if (state.phase === "loading") return <div className="status">Loading {state.fileName}…</div>;
   if (state.phase === "error") return <div className="status error">Could not open this PDF: {state.error}</div>;
   if (!source) return null;
@@ -324,8 +341,19 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
           search={highlights}
         />
       </div>
+      <StatusBar page={currentPage} pageCount={state.pageSizes.length} mode={state.mode} readOnly={state.readOnly} />
     </div>
   );
+}
+
+/** A status line that appears only after `delayMs`, so a short wait shows nothing at all. */
+function DelayedStatus({ text, delayMs = 400 }: { text: string; delayMs?: number }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setShown(true), delayMs);
+    return () => clearTimeout(t);
+  }, [delayMs]);
+  return <div className="status">{shown ? text : null}</div>;
 }
 
 /** The right-click menu on selected PDF text. Highlight / Underline are saved into the PDF in any mode. */

@@ -68,8 +68,11 @@ struct PDFMarkupApp: App {
         }
         #endif
         // File ▸ Print… (⌘P, Update005) and Edit ▸ Find (⌘F / ⌘G / ⇧⌘G, Update006) for the document in the
-        // key window, on Mac and on iPad with a keyboard.
-        .commands { DocumentCommands() }
+        // key window, on Mac and on iPad with a keyboard. File ▸ Open… (⌘O), Close Tab (⌘W) and the tab and side-by-side commands (Update007).
+        .commands {
+            DocumentCommands()
+            TabCommands()
+        }
 
         #if os(macOS)
         // Settings ▸ Style: Follow shared style, and one light and one dark profile.
@@ -85,21 +88,110 @@ struct PDFMarkupApp: App {
     }
 }
 
+/// The window: the Recents home screen when no PDF is open; otherwise the tab bar over one document, or two side by side (Update007). Every open tab stays loaded in `DocumentStore`.
 struct RootView: View {
     @Bindable var library: LibraryModel
-    let environment: AppEnvironment
+    @State private var store: DocumentStore
+    @Environment(\.scenePhase) private var scenePhase
+    /// The DevStyle profile for this window's appearance (see `PDFStyle`).
+    @Environment(\.dsTheme) private var dsTheme
+
+    init(library: LibraryModel, environment: AppEnvironment) {
+        self.library = library
+        _store = State(initialValue: DocumentStore(library: library, environment: environment))
+    }
+
+    private var tabs: DocumentTabs { library.tabs }
 
     var body: some View {
-        NavigationStack {
-            HomeView(library: library)
-                .navigationDestination(item: $library.openDocument) { request in
-                    // A new identity per opened document: SwiftUI otherwise reuses the screen, its
-                    // .task never re-runs, and the previous PDF stays loaded under the new title.
-                    DocumentScreen(library: library, environment: environment, request: request)
-                        .id(request.id)
+        Group {
+            if tabs.isEmpty {
+                NavigationStack {
+                    HomeView(library: library)
                 }
+            } else {
+                VStack(spacing: 0) {
+                    TabBar(library: library)
+                    Divider()
+                    HStack(spacing: 0) {
+                        pane(tabs.mainID)
+                        if let side = tabs.sideID {
+                            Divider()
+                            pane(side)
+                        }
+                    }
+                }
+                .navigationTitle(tabs.focused?.pdfURL.lastPathComponent ?? "PDF Markup")
+            }
         }
         .modifier(LibraryPresentations(library: library))
+        .focusedSceneValue(\.documentCommands, documentTarget)
+        .focusedSceneValue(\.tabCommands, tabTarget)
+        .onAppear {
+            store.setProfileCSS(dsTheme.profile.css)
+            store.sync(tabs.tabs)
+        }
+        .onChange(of: tabs.tabs.map(\.id)) { _, _ in store.sync(tabs.tabs) }
+        .onChange(of: tabs.focusedID) { _, id in
+            // A tab chosen in the tab bar (or by a command) takes the keyboard once it is on screen.
+            Task { @MainActor in store.model(id)?.focusWebView() }
+        }
+        .onChange(of: dsTheme.profile.css) { _, css in store.setProfileCSS(css) }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                BackgroundFlush.run { await store.didEnterBackground() }
+            case .active:
+                Task { await store.didBecomeActive() }
+            default:
+                break
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pane(_ id: UUID?) -> some View {
+        Group {
+            if let model = store.model(id) {
+                DocumentPane(model: model)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        // A new identity per tab: the pane's web view is swapped, never reused under another document.
+        .id(id)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            // Side by side: a thin accent line marks the pane that menu commands and ⌘W act on.
+            if tabs.isSideBySide, id == tabs.focusedID {
+                Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// Print and Find act on the focused tab's document, once it has loaded.
+    private var documentTarget: DocumentCommandTarget? {
+        guard let model = store.model(tabs.focusedID), model.phase == .ready else { return nil }
+        return DocumentCommandTarget(
+            printDocument: { model.requestPrint() },
+            find: { model.requestFind($0) }
+        )
+    }
+
+    private var tabTarget: TabCommandTarget {
+        let library = library
+        return TabCommandTarget(
+            hasTabs: !tabs.isEmpty,
+            isSideBySide: tabs.isSideBySide,
+            sideBySideCandidates: tabs.sideBySideCandidates.map { TabCommandTarget.Item(id: $0.id, name: $0.pdfURL.lastPathComponent) },
+            recentFiles: library.recentFiles.map { TabCommandTarget.Recent(url: $0.url, name: $0.displayName) },
+            open: { library.requestImport(.pdf) },
+            openRecent: { library.open($0) },
+            closeTab: { library.tabs.closeFocused() },
+            showSideBySide: { library.tabs.showSideBySide(with: $0) },
+            toggleSideBySide: { library.tabs.toggleSideBySide() },
+            showAdjacentTab: { library.tabs.showAdjacent($0) }
+        )
     }
 }
 
@@ -108,6 +200,11 @@ struct RootView: View {
 /// (each close is bounded by the bridge controller's flush timeout, so the quit always completes).
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Documents open as tabs inside the window (Update007), so macOS's own window tabs are turned off: no second tab bar and no View ▸ Show Tab Bar.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let registry = DocumentModel.openDocuments
         guard !registry.isEmpty else { return .terminateNow }

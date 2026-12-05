@@ -23,6 +23,8 @@ public final class DocumentBridgeController {
     /// The last queued session operation; each new one waits for it, so I/O keeps message order.
     private var ioTail: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
+    /// The sidecar read started before the page said `ready` (see `prefetchOpen`).
+    private var prefetchedOpen: Task<OpenedSidecar, Never>?
     public private(set) var webIsReady = false
     public private(set) var webHasDirtyPages = false
     public private(set) var isClosed = false
@@ -69,6 +71,22 @@ public final class DocumentBridgeController {
         self.flushTimeout = flushTimeout
         transport.onReceive = { [weak self] message in self?.handle(message) }
         transport.onSendFailed = { [weak self] message, reason in self?.sendFailed(message, reason: reason) }
+    }
+
+    /// Starts reading the sidecar now, while WebKit is still loading the page, so the page's `ready` is answered without waiting for the file (Update007: the "Waiting for document…" step). Optional; call once, before the page loads. Opening twice is harmless (the first `ready` uses this read).
+    public func prefetchOpen() {
+        guard prefetchedOpen == nil, !webIsReady, !isClosed else { return }
+        let started = ContinuousClock.now
+        prefetchedOpen = runInOrder { [weak self] session in
+            let opened = await session.open()
+            self?.onLog?(.info, "sidecar read before the page was ready, in \(Self.milliseconds(since: started)) ms")
+            return opened
+        }
+    }
+
+    static func milliseconds(since start: ContinuousClock.Instant) -> Int {
+        let d = ContinuousClock.now - start
+        return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
     }
 
     // MARK: Ordered session I/O
@@ -125,8 +143,12 @@ public final class DocumentBridgeController {
                 return
             }
             webIsReady = true
+            // The first `ready` takes the sidecar read already under way; a later one (a reload after the WebContent process died) reads it again from disk.
+            let prefetch = prefetchedOpen
+            prefetchedOpen = nil
+            let readyAt = ContinuousClock.now
             runInOrder { [weak self] session in
-                let opened = await session.open()
+                let opened = if let prefetch { await prefetch.value } else { await session.open() }
                 guard let self, !self.isClosed else { return }
                 if opened.movedFromAppStorage {
                     self.onLog?(.info, "moved this PDF's markup from app storage to the sidecar next to it")
@@ -144,6 +166,7 @@ public final class DocumentBridgeController {
                     storageMode: .sibling
                 ))
                 self.transport.send(.markupAccess(needsGrant: self.markupNeedsGrant, startInMarkup: self.startInMarkup))
+                self.onLog?(.info, "page ready; document sent \(Self.milliseconds(since: readyAt)) ms later")
             }
         case let .saveScene(requestId, sidecarJSON):
             runInOrder { [weak self] session in
