@@ -39,7 +39,7 @@ public struct SiblingSidecarStore: SidecarStorageProvider {
     /// Security scopes to hold during each access: the PDF's own URL and, when there is one, the granted
     /// root folder covering it.
     public let scopes: [URL]
-    /// Coordinate as a related item of the PDF (macOS).
+    /// Coordinate as a related item of the PDF (macOS). Also lets a missing sidecar be recognized without coordination (see `isKnownMissing`).
     public let relatedItem: Bool
     private let io: FileCoordinating
 
@@ -70,10 +70,19 @@ public struct SiblingSidecarStore: SidecarStorageProvider {
     public func readSidecar(for document: DocumentIdentity) throws -> Data? {
         try withScopes {
             let primary = relatedItem ? document.pdfURL : nil
-            if let data = try io.coordinatedRead(at: sidecarURL(for: document), relatedTo: primary) { return data }
+            let current = sidecarURL(for: document)
+            if !isKnownMissing(current), let data = try io.coordinatedRead(at: current, relatedTo: primary) { return data }
             // A pre-1.0.11 sidecar: readable only under a folder grant; anything else means "none".
-            return try? io.coordinatedRead(at: Self.legacySidecarURL(forPDF: document.pdfURL))
+            let legacy = Self.legacySidecarURL(forPDF: document.pdfURL)
+            return isKnownMissing(legacy) ? nil : try? io.coordinatedRead(at: legacy)
         }
+    }
+
+    /// Update010: a coordinated read of a file that does not exist makes macOS ask the folder's File Provider about it, and Dropbox was measured taking up to 25 s to answer ("Waiting for document…"); a file that exists is granted in milliseconds. So on the Mac a missing sidecar is recognized with a plain `lstat`, which the sandbox allows. A cloud file that is not downloaded still has its directory entry on macOS, so it is never mistaken for missing. On iOS it can be (a provider may hide it behind a placeholder), so there every read stays coordinated. Any error other than "no such file" also falls through to the coordinated read.
+    private func isKnownMissing(_ url: URL) -> Bool {
+        guard relatedItem else { return false }
+        var info = stat()
+        return lstat(url.path, &info) != 0 && errno == ENOENT
     }
 
     public func writeSidecar(_ data: Data, for document: DocumentIdentity) throws {

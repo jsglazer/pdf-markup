@@ -147,10 +147,7 @@ enum DocumentPrinter {
         }
         let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo()
         info.jobDisposition = .spool
-        guard let operation = document.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else {
-            completion("the PDF could not be printed")
-            return
-        }
+        let operation = PDFPrintView.operation(for: document, info: info)
         operation.jobTitle = jobName
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
