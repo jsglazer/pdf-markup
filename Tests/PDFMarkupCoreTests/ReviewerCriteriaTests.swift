@@ -59,7 +59,7 @@ struct ReviewerCriteriaTests {
         let io = try String(contentsOf: Self.repoRoot.appendingPathComponent("Sources/PDFMarkupCore/FileCoordination.swift"), encoding: .utf8)
         let coordinated = io.components(separatedBy: "NSFileCoordinator(filePresenter: nil).coordinate(").count - 1
             + io.components(separatedBy: "NSFileCoordinator(filePresenter: presenter).coordinate(").count - 1
-        #expect(coordinated == 4) // read, write (both optionally as a related item), delete, list
+        #expect(coordinated == 5) // read, write (both optionally as a related item), checked update, delete, list
     }
 
     // MARK: Audit 20261111 — App-target fixes that only a source scan can pin (no App test target).

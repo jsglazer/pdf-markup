@@ -68,8 +68,10 @@ export interface AnnotTextEdit {
 }
 
 export interface AnnotState {
-  /** False when the PDF cannot take annotations (encrypted, or pdf-lib cannot parse it). */
+  /** False when the PDF cannot take annotations (encrypted, or pdf-lib cannot parse it), or is signed and the user has not chosen to annotate it anyway. */
   available: boolean;
+  /** The PDF has a digital signature that saving would break: the banner offers to annotate anyway. */
+  signed: boolean;
   unavailableReason: string | null;
   tool: AnnotTool;
   colors: Record<AnnotKind, RGB>;
@@ -85,8 +87,11 @@ export interface AnnotState {
   textEdit: AnnotTextEdit | null;
 }
 
+export const SIGNED_REASON = "This PDF is digitally signed. Saving annotations or bookmarks into it breaks the signature.";
+
 const DEFAULT_ANNOT: AnnotState = {
   available: false,
+  signed: false,
   unavailableReason: null,
   tool: "highlight",
   colors: {
@@ -351,6 +356,15 @@ export class DocumentController {
       return b !== null && p.x >= b.x - slop && p.x <= b.x + b.width + slop && p.y >= b.y - slop && p.y <= b.y + b.height + slop;
     });
   }
+
+  /** The user accepts that saving into this signed PDF breaks its signature: annotations and bookmarks become editable. */
+  annotateSigned = (): void => {
+    if (!this.state.annot.signed || !this.annotated) return;
+    this.set({
+      outlineEditable: this.annotated.outline !== null,
+      annot: { ...this.state.annot, signed: false, available: true, unavailableReason: null },
+    });
+  };
 
   /** Double-click on an annotation outside Annotate mode: switch to Annotate with it selected. */
   openAnnotation(id: string): void {
@@ -697,8 +711,10 @@ export class DocumentController {
         this.annotStore = new AnnotationStore(this.annotated.initial, this.persistPdf, this.deps.scheduler, () => this.syncAnnot());
       }
       let outline: readonly OutlineItem[] = this.annotated?.outline?.initial ?? [];
-      const outlineEditable = this.annotated?.outline != null;
-      if (!outlineEditable && source.getOutline) outline = await source.getOutline().catch(() => []);
+      const signed = this.annotated?.signed ?? false;
+      if (signed) annotReason = SIGNED_REASON;
+      const outlineEditable = this.annotated?.outline != null && !signed;
+      if (this.annotated?.outline == null && source.getOutline) outline = await source.getOutline().catch(() => []);
       const pdf: SidecarPdfInfo = { fileName: m.fileName, pageCount: source.pageSizes.length, sha256: m.sha256 };
       this.pdfInfo = pdf;
       const parsed = parseSidecar(m.sidecarJSON, pdf);
@@ -713,7 +729,7 @@ export class DocumentController {
         warnings: parsed.warnings,
         outline,
         outlineEditable,
-        annot: { ...DEFAULT_ANNOT, ...tools, available: this.annotated !== null, unavailableReason: this.annotated ? null : annotReason },
+        annot: { ...DEFAULT_ANNOT, ...tools, signed, available: this.annotated !== null && !signed, unavailableReason: this.annotated && !signed ? null : annotReason },
       });
       if (this.startInMarkupWhenReady) {
         this.startInMarkupWhenReady = false;

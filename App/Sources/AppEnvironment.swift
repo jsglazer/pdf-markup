@@ -12,6 +12,8 @@ struct AppEnvironment: Sendable {
     let roots: RootFolderStore
     let recents: RecentFilesStore
     let ring: SidecarVersionRing
+    /// Originals kept before the first annotation save, and annotations that could not be saved.
+    let backups: PDFBackups
     /// Pre-1.0.11 on-device sidecars, moved next to their PDFs on open and otherwise cleaned up.
     let legacySidecars: LegacyContainerSidecars
 
@@ -28,12 +30,23 @@ struct AppEnvironment: Sendable {
             roots: RootFolderStore(defaults: defaults, codec: codec),
             recents: RecentFilesStore(defaults: defaults, codec: codec),
             ring: SidecarVersionRing(directory: directories.sidecarHistory, io: io),
+            backups: PDFBackups(directory: backupsDirectory(directories)),
             legacySidecars: LegacyContainerSidecars(directory: directories.sidecars, io: io)
         )
     }
 }
 
 extension AppEnvironment {
+    /// iOS: in Documents, which the Files app shows (UIFileSharingEnabled). macOS: in the app's container, opened with File ▸ Show PDF Backups.
+    static func backupsDirectory(_ directories: AppDirectories) -> URL {
+        #if os(iOS)
+        let parent = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? directories.applicationSupport
+        #else
+        let parent = directories.applicationSupport
+        #endif
+        return parent.appendingPathComponent(PDFBackups.folderName, isDirectory: true)
+    }
+
     /// `tmp/Exports`: flattened PDFs handed to the share sheet / save panel (D9).
     var exportScratch: ScratchFolder {
         ScratchFolder(parent: FileManager.default.temporaryDirectory, name: "Exports")
@@ -57,6 +70,12 @@ extension AppEnvironment {
                 if removed > 0 { AppLog.storage.info("removed \(removed) unneeded on-device sidecar file(s)") }
             } catch {
                 AppLog.storage.error("on-device sidecar cleanup failed: \(error.localizedDescription, privacy: .public)")
+            }
+            do {
+                let removed = try env.backups.prune()
+                if !removed.isEmpty { AppLog.storage.info("pruned \(removed.count) old PDF backup(s)") }
+            } catch {
+                AppLog.storage.error("PDF backup pruning failed: \(error.localizedDescription, privacy: .public)")
             }
             do {
                 let removed = try env.ring.pruneDocuments(unusedFor: SidecarVersionRing.defaultRetention)

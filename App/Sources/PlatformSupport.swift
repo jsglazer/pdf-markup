@@ -218,6 +218,11 @@ struct DocumentCommands: Commands {
                 .keyboardShortcut("p", modifiers: .command)
                 .disabled(target == nil)
         }
+        #if os(macOS)
+        CommandGroup(after: .printItem) {
+            Button("Show PDF Backups") { PDFBackupsFolder.show() }
+        }
+        #endif
         CommandGroup(replacing: .textEditing) {
             Button("Find…") { target?.find(.open) }
                 .keyboardShortcut("f", modifiers: .command)
@@ -229,5 +234,45 @@ struct DocumentCommands: Commands {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(target == nil)
         }
+    }
+}
+
+#if os(macOS)
+/// File ▸ Show PDF Backups: the folder with the originals kept before annotating.
+@MainActor
+enum PDFBackupsFolder {
+    static func show() {
+        guard let directories = try? AppDirectories.system() else { return }
+        let folder = AppEnvironment.backupsDirectory(directories)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+}
+#endif
+
+/// A document closed while its last annotations could not be written into the PDF: says where the copy is.
+@MainActor
+enum UnsavedCopyAlert {
+    static func show(_ copy: URL, of name: String) async {
+        let title = "Your last annotations were not saved into “\(name)”"
+        #if os(macOS)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "A copy of the PDF with all your annotations was kept instead."
+        alert.addButton(withTitle: "Show Copy in Finder")
+        alert.addButton(withTitle: "OK")
+        if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
+        #else
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        let alert = UIAlertController(
+            title: title,
+            message: "A copy with all your annotations is in the Files app, under PDF Markup ▸ \(PDFBackups.folderName).",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        top?.present(alert, animated: true)
+        #endif
     }
 }

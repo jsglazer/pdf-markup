@@ -21,7 +21,7 @@ export interface OutlineItem {
 }
 
 const N = (s: string) => PDFName.of(s);
-/** Guards against malformed (cyclic or absurdly deep) outlines. */
+/** Guards against malformed (cyclic or absurdly deep) outlines. One over a limit is never written back, because the entries past it would be lost. */
 const MAX_DEPTH = 32;
 const MAX_ITEMS = 10000;
 
@@ -97,15 +97,16 @@ export class PdfOutline {
     const readLevel = (first: PDFObject | undefined, depth: number): OutlineItem[] => {
       const items: OutlineItem[] = [];
       let cur = first;
-      while (cur && counter < MAX_ITEMS) {
+      while (cur) {
         const dict = ctx.lookupMaybe(cur, PDFDict);
         if (!dict || seen.has(dict)) break;
+        if (counter >= MAX_ITEMS || depth > MAX_DEPTH) throw new Error("this outline is too large to edit");
         seen.add(dict);
         const id = `o${++counter}`;
         const title = textOf(dict.get(N("Title")), ctx) ?? "";
         const page = resolver.pageOf(dict);
         const count = ctx.lookupMaybe(dict.get(N("Count")), PDFNumber)?.asNumber() ?? 0;
-        const children = depth < MAX_DEPTH ? readLevel(dict.get(N("First")), depth + 1) : [];
+        const children = readLevel(dict.get(N("First")), depth + 1);
         this.sources.set(id, { dict, ref: cur instanceof PDFRef ? cur : null, title, page });
         items.push({ id, title, page, children, open: count > 0 });
         cur = dict.get(N("Next"));

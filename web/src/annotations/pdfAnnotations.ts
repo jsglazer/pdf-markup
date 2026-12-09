@@ -6,9 +6,11 @@ import {
   PDFName,
   PDFNumber,
   PDFRef,
+  PDFStream,
   PDFString,
   StandardFonts,
   type PDFFont,
+  type PDFObject,
   type PDFPage,
 } from "pdf-lib";
 import {
@@ -84,6 +86,16 @@ interface Entry {
   ref: PDFRef | null;
 }
 
+/** Everything needed to put a deleted annotation back exactly as it was (undo after an autosave). */
+interface Removed {
+  entry: Entry;
+  applied: string;
+  /** Array slots it was taken out of, in removal order. */
+  slots: { annots: PDFArray; index: number; object: PDFObject }[];
+  /** Indirect objects deleted with it: the annotation and its pop-up. */
+  objects: { ref: PDFRef; object: PDFObject }[];
+}
+
 export class AnnotationsUnavailableError extends Error {
   override name = "AnnotationsUnavailableError";
 }
@@ -93,6 +105,13 @@ export class AnnotatedPdf {
   private applied = new Map<string, string>();
   private readonly entries = new Map<string, Entry>();
   private readonly geometry: PageGeometry[];
+  private readonly removed = new Map<string, Removed>();
+  /** How many places refer to each indirect object; built the first time an appearance is released. */
+  private uses: Map<PDFRef, number> | null = null;
+  /** Appearance streams written by this session; each belongs to exactly one annotation. */
+  private readonly own = new Set<PDFRef>();
+  /** Appearance objects deleted from the file, for annotations that may come back (undo). */
+  private readonly buried = new Map<PDFRef, PDFObject>();
   private font: PDFFont | null = null;
   private nextNew = 1;
   /** Saves (autosave and export) run one at a time: pdf-lib must not be mutated mid-serialization. */
@@ -106,13 +125,15 @@ export class AnnotatedPdf {
     readonly initial: readonly Annot[],
     /** Bytes PDF.js should display: the file minus the annotations the app draws itself. */
     readonly displayBytes: Uint8Array,
+    /** The file carries a digital signature that still matches its bytes; any save breaks it. */
+    readonly signed: boolean,
   ) {
     this.geometry = doc.getPages().map(pageGeometry);
     let outline: PdfOutline | null = null;
     try {
       outline = new PdfOutline(doc);
     } catch {
-      outline = null; // a malformed outline never stops annotations
+      outline = null; // a malformed or oversized outline never stops annotations; it is then read-only
     }
     this.outline = outline;
   }
@@ -132,6 +153,7 @@ export class AnnotatedPdf {
       }
       throw new AnnotationsUnavailableError(`pdf-lib could not parse this PDF: ${(error as Error).message}`);
     }
+    const signed = hasIntactSignature(doc, bytes);
     const pages = doc.getPages();
     const geometry = pages.map(pageGeometry);
     const found: { annot: Annot; entry: Entry }[] = [];
@@ -168,7 +190,7 @@ export class AnnotatedPdf {
       for (const [page, annots] of restore) page.node.set(N("Annots"), annots);
     }
 
-    const result = new AnnotatedPdf(doc, found.map((f) => f.annot), displayBytes);
+    const result = new AnnotatedPdf(doc, found.map((f) => f.annot), displayBytes, signed);
     for (const { annot, entry } of found) {
       result.entries.set(annot.id, entry);
       result.applied.set(annot.id, JSON.stringify(annot));
@@ -212,6 +234,7 @@ export class AnnotatedPdf {
       if (!next.has(id)) this.remove(id);
     }
     for (const a of annots) {
+      if (!this.entries.has(a.id)) this.restore(a.id);
       const json = JSON.stringify(a);
       if (this.applied.get(a.id) === json) continue;
       if (this.entries.has(a.id)) this.update(a);
@@ -257,20 +280,86 @@ export class AnnotatedPdf {
 
   private remove(id: string): void {
     const entry = this.entries.get(id);
+    const applied = this.applied.get(id);
     this.applied.delete(id);
     this.entries.delete(id);
-    if (!entry) return;
+    if (!entry || applied === undefined) return;
+    const kept: Removed = { entry, applied, slots: [], objects: [] };
     const popup = entry.dict.get(N("Popup"));
+    // The appearance goes too: it holds a text box's text, which must not stay in the file unseen.
+    this.releaseAppearance(entry.dict, true);
     for (const geo of this.geometry) {
       const annots = geo.page.node.Annots();
       if (!annots) continue;
       for (let k = annots.size() - 1; k >= 0; k--) {
         const o = annots.get(k);
-        if ((entry.ref && o === entry.ref) || o === entry.dict || (popup && o === popup)) annots.remove(k);
+        if ((entry.ref && o === entry.ref) || o === entry.dict || (popup && o === popup)) {
+          kept.slots.push({ annots, index: k, object: o });
+          annots.remove(k);
+        }
       }
     }
-    if (entry.ref) this.doc.context.delete(entry.ref);
-    if (popup instanceof PDFRef) this.doc.context.delete(popup);
+    for (const ref of [entry.ref, popup]) {
+      const object = ref instanceof PDFRef ? this.doc.context.lookup(ref) : undefined;
+      if (!(ref instanceof PDFRef) || !object) continue;
+      kept.objects.push({ ref, object });
+      this.doc.context.delete(ref);
+    }
+    this.removed.set(id, kept);
+  }
+
+  /** Undo of `remove`: the same objects return under the same references, with author, dates and replies. */
+  private restore(id: string): void {
+    const kept = this.removed.get(id);
+    if (!kept) return;
+    this.removed.delete(id);
+    for (const { ref, object } of kept.objects) this.doc.context.assign(ref, object);
+    this.reclaimAppearance(kept.entry.dict);
+    for (const { annots, index, object } of [...kept.slots].reverse()) annots.insert(Math.min(index, annots.size()), object);
+    this.entries.set(id, kept.entry);
+    this.applied.set(id, kept.applied);
+  }
+
+  /**
+   * Drops `dict`'s claim on its appearance objects and deletes the ones nothing else uses. Other
+   * annotations may share a stream (one icon for every note). Call while `dict` still has its /AP.
+   */
+  private releaseAppearance(dict: PDFDict, mayReturn: boolean): void {
+    const ap = dict.get(N("AP"));
+    if (!ap) return;
+    const ctx = this.doc.context;
+    const uses = (this.uses ??= countReferences(this.doc));
+    const visit = (o: PDFObject): void => {
+      if (!(o instanceof PDFRef)) return appearanceChildren(o).forEach(visit);
+      const target = ctx.lookup(o);
+      if (!target) return;
+      const left = (uses.get(o) ?? 1) - 1;
+      uses.set(o, left);
+      if (left > 0) return;
+      if (mayReturn || !this.own.has(o)) this.buried.set(o, target);
+      ctx.delete(o);
+      appearanceChildren(target).forEach(visit);
+    };
+    visit(ap);
+  }
+
+  /** The exact reverse of `releaseAppearance`, for an annotation that comes back. */
+  private reclaimAppearance(dict: PDFDict): void {
+    const ap = dict.get(N("AP"));
+    if (!ap) return;
+    const ctx = this.doc.context;
+    const uses = (this.uses ??= countReferences(this.doc));
+    const visit = (o: PDFObject): void => {
+      if (!(o instanceof PDFRef)) return appearanceChildren(o).forEach(visit);
+      const buried = this.buried.get(o);
+      if (!buried && !ctx.lookup(o)) return;
+      uses.set(o, (uses.get(o) ?? 0) + 1);
+      if (!buried) return;
+      this.buried.delete(o);
+      ctx.assign(o, buried);
+      appearanceChildren(buried).forEach(visit);
+    };
+    visit(ap);
   }
 
   /** Writes geometry, colour, text and a fresh appearance stream into `dict`. */
@@ -318,9 +407,11 @@ export class AnnotatedPdf {
       BBox: userRect.map(round),
       Resources: resources as never,
     });
-    const old = dict.lookupMaybe(N("AP"), PDFDict)?.get(N("N"));
-    dict.set(N("AP"), ctx.obj({ N: ctx.register(stream) }));
-    if (old instanceof PDFRef) ctx.delete(old);
+    this.releaseAppearance(dict, false);
+    const ref = ctx.register(stream);
+    this.own.add(ref);
+    this.uses?.set(ref, 1);
+    dict.set(N("AP"), ctx.obj({ N: ref }));
   }
 
   /** Content stream drawn in displayed coordinates through one `cm` (so page rotation is handled once). */
@@ -376,6 +467,57 @@ export class AnnotatedPdf {
     this.font ??= this.doc.embedStandardFont(StandardFonts.Helvetica);
     return this.font;
   }
+}
+
+/**
+ * The objects that belong to an appearance: the state entries of an /AP (or of its /N, /R, /D), and the
+ * forms nested in a stream, which hold the drawn text in some apps' annotations. Fonts are left alone.
+ */
+function appearanceChildren(o: PDFObject): PDFObject[] {
+  if (o instanceof PDFDict) return o.values();
+  if (!(o instanceof PDFStream)) return [];
+  const resources = o.dict.get(N("Resources"));
+  const xobjects = resources instanceof PDFDict ? resources.get(N("XObject")) : undefined;
+  return xobjects instanceof PDFDict ? xobjects.values() : [];
+}
+
+/** How many times each indirect object is referred to, over the whole file. */
+function countReferences(doc: PDFDocument): Map<PDFRef, number> {
+  const uses = new Map<PDFRef, number>();
+  const pending: PDFObject[] = doc.context.enumerateIndirectObjects().map(([, o]) => o);
+  for (let o = pending.pop(); o; o = pending.pop()) {
+    if (o instanceof PDFRef) uses.set(o, (uses.get(o) ?? 0) + 1);
+    else if (o instanceof PDFArray) for (const child of o.asArray()) pending.push(child);
+    else if (o instanceof PDFDict) for (const child of o.values()) pending.push(child);
+    else if (o instanceof PDFStream) pending.push(o.dict);
+  }
+  return uses;
+}
+
+/**
+ * True when the file has a digital signature whose /ByteRange still fits it: the gap between the two
+ * signed ranges is exactly where the signature's `<hex>` value sits. After a full rewrite the offsets no
+ * longer line up, so a file whose signature is already broken does not warn again.
+ */
+export function hasIntactSignature(doc: PDFDocument, bytes: Uint8Array): boolean {
+  const LT = 0x3c;
+  const GT = 0x3e;
+  const fits = (dict: PDFDict): boolean => {
+    const r = dict.has(N("Contents")) ? dict.get(N("ByteRange")) : undefined;
+    const n = numbersOfArray(r instanceof PDFRef ? doc.context.lookupMaybe(r, PDFArray) : r instanceof PDFArray ? r : undefined, doc.context);
+    if (n.length < 4) return false;
+    const gapStart = n[0]! + n[1]!;
+    const gapEnd = n[2]!;
+    // Some signers leave the angle brackets inside the signed ranges.
+    return (bytes[gapStart] === LT && bytes[gapEnd - 1] === GT) || (bytes[gapStart - 1] === LT && bytes[gapEnd] === GT);
+  };
+  for (const [, o] of doc.context.enumerateIndirectObjects()) {
+    if (!(o instanceof PDFDict)) continue;
+    if (fits(o)) return true;
+    const value = o.get(N("V")); // a signature written directly inside its form field
+    if (value instanceof PDFDict && fits(value)) return true;
+  }
+  return false;
 }
 
 // ---- reading ----------------------------------------------------------------------------------------

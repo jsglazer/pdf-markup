@@ -364,7 +364,20 @@ export function App({ controller, scheduler, renderPreview, equations }: Props) 
         />
       )}
       {state.annot.saveError && (
-        <div className="banner">Annotations could not be saved into the PDF: {state.annot.saveError}</div>
+        <div className="banner">
+          Annotations could not be saved into the PDF: {state.annot.saveError}{" "}
+          <button type="button" disabled={state.exporting} onClick={() => void controller.exportFlattened()}>
+            Save a copy…
+          </button>
+        </div>
+      )}
+      {state.annot.signed && (
+        <div className="banner">
+          {state.annot.unavailableReason}{" "}
+          <button type="button" onClick={controller.annotateSigned}>
+            Annotate anyway
+          </button>
+        </div>
       )}
       {richDialog && (
         <RichDialog

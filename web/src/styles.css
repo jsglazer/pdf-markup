@@ -41,6 +41,7 @@ body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; 
 .statusbar-spacer { flex: 1; }
 .statusbar-version { opacity: 0.7; }
 .banner { padding: 6px 12px; background: #fff3cd; color: #5c4400; }
+.banner button { font: inherit; margin-left: 6px; padding: 2px 8px; border-radius: 6px; border: 1px solid currentColor; background: transparent; color: inherit; }
 .toolbar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: var(--bar); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .toolbar form { display: flex; align-items: center; gap: 4px; }
 .toolbar .title { max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }

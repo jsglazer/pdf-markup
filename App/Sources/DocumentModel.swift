@@ -81,7 +81,7 @@ final class DocumentModel {
                 nil
             }
             let pdfFile = CoordinatedPDFFile(url: pdfURL, scopes: scopes, io: environment.io)
-            let session = DocumentSession(document: document, store: store, legacy: environment.legacySidecars, ring: environment.ring, pdfFile: pdfFile)
+            let session = DocumentSession(document: document, store: store, legacy: environment.legacySidecars, ring: environment.ring, pdfFile: pdfFile, backups: environment.backups)
 
             let webView = MarkupWebViewFactory.make(
                 schemeHandler: schemeHandler, transport: transport, navigationDelegate: navigationDelegate, profileCSS: profileCSS,
@@ -167,6 +167,7 @@ final class DocumentModel {
         isClosed = true
         Self.openDocuments.unregister(self)
         await controller?.close()
+        if let copy = await controller?.session.unsavedCopy { await UnsavedCopyAlert.show(copy, of: displayName) }
         schemeHandler.unregisterAll()
         if let exportedFile { environment.exportScratch.remove(exportedFile) }
     }

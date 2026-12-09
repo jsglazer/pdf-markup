@@ -17,9 +17,16 @@ public protocol FileCoordinating: Sendable {
     /// extension with `NSIsRelatedItemType`. `primary == nil` is a plain coordinated access.
     func coordinatedRead(at url: URL, relatedTo primary: URL?) throws -> Data?
     func coordinatedWrite(_ data: Data, to url: URL, relatedTo primary: URL?) throws
+    /// Overwrites `url` only if `check` accepts what is there now (nil: no file). Production reads, checks and writes inside one write coordination, so a sync can't land in between.
+    func coordinatedUpdate(_ data: Data, at url: URL, check: (Data?) throws -> Void) throws
 }
 
 public extension FileCoordinating {
+    func coordinatedUpdate(_ data: Data, at url: URL, check: (Data?) throws -> Void) throws {
+        try check(coordinatedRead(at: url))
+        try coordinatedWrite(data, to: url, createParentDirectories: false)
+    }
+
     func coordinatedRead(at url: URL, relatedTo primary: URL?) throws -> Data? {
         try coordinatedRead(at: url)
     }
@@ -113,12 +120,44 @@ public struct CoordinatedFileIO: FileCoordinating {
                 if createParentDirectories {
                     try FileManager.default.createDirectory(at: actualURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 }
-                try data.write(to: actualURL, options: [.atomic])
+                try Self.replace(actualURL, with: data)
             } catch {
                 result = .failure(error)
             }
         }
         if let coordinationError { throw coordinationError }
+        try result.get()
+    }
+
+    /// Atomic write that keeps the existing file's tags, other extended attributes, creation date and permissions.
+    private static func replace(_ url: URL, with data: Data) throws {
+        let metadata = FileMetadata(of: url)
+        try data.write(to: url, options: [.atomic])
+        metadata?.apply(to: url)
+    }
+
+    public func coordinatedUpdate(_ data: Data, at url: URL, check: (Data?) throws -> Void) throws {
+        var coordinationError: NSError?
+        var result: Result<Void, Error> = .success(())
+        // `.forMerging`, not `.forReplacing`: the current contents are read, so an online-only file is downloaded first.
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordinationError) { actualURL in
+            do {
+                var current: Data?
+                do {
+                    current = try Data(contentsOf: actualURL)
+                } catch let error as NSError where Self.isNoSuchFile(error) {
+                    current = nil
+                }
+                try check(current)
+                try Self.replace(actualURL, with: data)
+            } catch {
+                result = .failure(error)
+            }
+        }
+        if let coordinationError {
+            if Self.isNoSuchFile(coordinationError) { try check(nil) }
+            throw coordinationError
+        }
         try result.get()
     }
 

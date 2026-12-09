@@ -46,11 +46,11 @@ public struct PDFSaveOutcome: Equatable, Sendable {
 
 /// The open PDF file itself, for native annotations written in place. Injected so tests use a temp file.
 public protocol PDFFileStore: Sendable {
-    func readPDF() throws -> Data?
-    func writePDF(_ data: Data) throws
+    /// Overwrites the PDF only if `check` accepts the bytes there now (nil: no file).
+    func updatePDF(_ data: Data, check: (Data?) throws -> Void) throws
 }
 
-/// Production `PDFFileStore`: coordinated read / atomic coordinated write of the PDF, under the security
+/// Production `PDFFileStore`: checked, atomic, coordinated write of the PDF, under the security
 /// scope of the PDF's own URL and, when there is one, of the granted root folder that covers it.
 public struct CoordinatedPDFFile: PDFFileStore {
     public let url: URL
@@ -69,12 +69,8 @@ public struct CoordinatedPDFFile: PDFFileStore {
         return try body()
     }
 
-    public func readPDF() throws -> Data? {
-        try withScopes { try io.coordinatedRead(at: url) }
-    }
-
-    public func writePDF(_ data: Data) throws {
-        try withScopes { try io.coordinatedWrite(data, to: url, createParentDirectories: false) }
+    public func updatePDF(_ data: Data, check: (Data?) throws -> Void) throws {
+        try withScopes { try io.coordinatedUpdate(data, at: url, check: check) }
     }
 }
 
@@ -105,6 +101,10 @@ public actor DocumentSession {
     private let store: SidecarStorageProvider?
     private let legacy: LegacyContainerSidecars?
     private let ring: SidecarVersionRing
+    private let backups: PDFBackups?
+    private var originalIsBackedUp = false
+    /// The annotated PDF as a separate file, while it could not be written over the original.
+    public private(set) var unsavedCopy: URL?
     /// Bytes this session last read from or wrote to the sidecar.
     private var lastKnown: Data?
 
@@ -115,13 +115,15 @@ public actor DocumentSession {
     ///     the document opens, but markup cannot be saved.
     ///   - legacy: the pre-1.0.11 app-container sidecars, moved next to the PDF on open.
     ///   - pdfFile: the PDF itself, for native annotations; nil → `savePDF` always fails.
-    public init(document: DocumentIdentity, store: SidecarStorageProvider?, legacy: LegacyContainerSidecars? = nil, ring: SidecarVersionRing, pdfFile: PDFFileStore? = nil) {
+    ///   - backups: where the original goes before the first save, and annotations that could not be saved.
+    public init(document: DocumentIdentity, store: SidecarStorageProvider?, legacy: LegacyContainerSidecars? = nil, ring: SidecarVersionRing, pdfFile: PDFFileStore? = nil, backups: PDFBackups? = nil) {
         self.document = document
         identity = document
         self.pdfFile = pdfFile
         self.store = store
         self.legacy = legacy
         self.ring = ring
+        self.backups = backups
     }
 
     /// Reads the sidecar next to the PDF. When there is none, markup this PDF had in the old app-container
@@ -185,30 +187,52 @@ public actor DocumentSession {
     /// The document with the hash of the PDF bytes now on disk.
     public var currentDocument: DocumentIdentity { identity }
 
-    public static let pdfChangedElsewhere = "The PDF was changed by another app or device after it was opened here. Close it and open it again to keep annotating."
+    public static let pdfChangedElsewhere = "The PDF was changed by another app or device after it was opened here. Save a copy of your annotations, then close it and open it again."
+
+    private struct SaveRefused: LocalizedError {
+        let errorDescription: String?
+    }
 
     /// Native annotations (Update002): writes `data` (the whole annotated PDF from the web core) over the
     /// original with a coordinated, atomic write — but only if the file on disk is still exactly what this
-    /// session last read or wrote, so a newer copy synced from elsewhere is never overwritten.
+    /// session last read or wrote, so a newer copy synced from elsewhere is never overwritten. The original
+    /// is copied to `backups` before the first save; without that copy nothing is written. When the write
+    /// fails, the annotated PDF is kept in `backups` instead (`unsavedCopy`).
     public func savePDF(_ data: Data) -> PDFSaveOutcome {
         guard let pdfFile else { return PDFSaveOutcome(ok: false, error: "This PDF cannot be written.", sha256: nil) }
         guard data.count > 8, data.prefix(5) == Data("%PDF-".utf8) else {
             return PDFSaveOutcome(ok: false, error: "The annotated PDF was not a valid PDF; nothing was written.", sha256: nil)
         }
         do {
-            guard let onDisk = try pdfFile.readPDF() else {
-                return PDFSaveOutcome(ok: false, error: "The PDF is no longer at its location.", sha256: nil)
+            try pdfFile.updatePDF(data) { onDisk in
+                guard let onDisk else { throw SaveRefused(errorDescription: "The PDF is no longer at its location.") }
+                guard PDFFingerprint.sha256Hex(of: onDisk) == identity.sha256 else { throw SaveRefused(errorDescription: Self.pdfChangedElsewhere) }
+                guard let backups, !originalIsBackedUp else { return }
+                do {
+                    try backups.keep(onDisk, as: .original, of: identity.fileName, sha256: identity.sha256)
+                    originalIsBackedUp = true
+                } catch {
+                    throw SaveRefused(errorDescription: "The original could not be backed up first (\(error.localizedDescription)).")
+                }
             }
-            guard PDFFingerprint.sha256Hex(of: onDisk) == identity.sha256 else {
-                return PDFSaveOutcome(ok: false, error: Self.pdfChangedElsewhere, sha256: nil)
-            }
-            try pdfFile.writePDF(data)
         } catch {
-            return PDFSaveOutcome(ok: false, error: error.localizedDescription, sha256: nil)
+            return PDFSaveOutcome(ok: false, error: error.localizedDescription + keepUnsaved(data), sha256: nil)
+        }
+        if let unsavedCopy {
+            try? FileManager.default.removeItem(at: unsavedCopy)
+            self.unsavedCopy = nil
         }
         let sha = PDFFingerprint.sha256Hex(of: data)
         identity = DocumentIdentity(pdfURL: identity.pdfURL, fileName: identity.fileName, sha256: sha)
         return PDFSaveOutcome(ok: true, error: nil, sha256: sha)
+    }
+
+    /// Keeps annotations that could not be saved, replacing the copy from an earlier failed save. Returns the sentence to add to the error.
+    private func keepUnsaved(_ data: Data) -> String {
+        guard let backups, let copy = try? backups.keep(data, as: .unsaved, of: identity.fileName, sha256: identity.sha256) else { return "" }
+        if let unsavedCopy, unsavedCopy != copy { try? FileManager.default.removeItem(at: unsavedCopy) }
+        unsavedCopy = copy
+        return " A copy with your annotations is in the \(PDFBackups.folderName) folder."
     }
 
     /// Snapshot of the final state into the ring when the document closes.

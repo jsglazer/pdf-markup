@@ -11,12 +11,15 @@ import Foundation
 @MainActor
 public final class DocumentBridgeController {
     public static let defaultFlushTimeout: Duration = .seconds(5)
+    /// Closing waits longer: it is the last chance to save, and rewriting a large PDF can take a while. A dead page still releases it at once.
+    public static let defaultCloseTimeout: Duration = .seconds(20)
 
     public let session: DocumentSession
     private let transport: BridgeTransport
     private let pdfURLForWeb: String
     private let platform: BridgePlatform
     private let flushTimeout: Duration
+    private let closeTimeout: Duration
     private var nextFlush = 1
     private var pendingFlushes: [String: CheckedContinuation<Bool, Never>] = [:]
     private var flushTimeouts: [String: Task<Void, Never>] = [:]
@@ -60,8 +63,10 @@ public final class DocumentBridgeController {
         platform: BridgePlatform,
         markupNeedsGrant: Bool = false,
         startInMarkup: Bool = false,
-        flushTimeout: Duration = DocumentBridgeController.defaultFlushTimeout
+        flushTimeout: Duration = DocumentBridgeController.defaultFlushTimeout,
+        closeTimeout: Duration? = nil
     ) {
+        self.closeTimeout = closeTimeout ?? (flushTimeout == Self.defaultFlushTimeout ? Self.defaultCloseTimeout : flushTimeout)
         self.markupNeedsGrant = markupNeedsGrant
         self.startInMarkup = startInMarkup
         self.session = session
@@ -229,13 +234,13 @@ public final class DocumentBridgeController {
     // MARK: Flushes
 
     /// Asks the web core to save any dirty pages now and waits for its `flushComplete` — at most
-    /// `flushTimeout`. Returns false when the web is not ready, the send fails, the WebContent process
+    /// `flushTimeout` (`closeTimeout` when closing). Returns false when the web is not ready, the send fails, the WebContent process
     /// dies, or the timeout passes. The shell wraps this in a background task on iOS (D8).
     public func requestFlush(_ reason: FlushReason) async -> Bool {
         guard webIsReady else { return false }
         let requestId = "flush-\(nextFlush)"
         nextFlush += 1
-        let timeout = flushTimeout
+        let timeout = reason == .close ? closeTimeout : flushTimeout
         return await withCheckedContinuation { continuation in
             pendingFlushes[requestId] = continuation
             flushTimeouts[requestId] = Task { [weak self] in
@@ -304,7 +309,7 @@ public final class DocumentBridgeController {
             webIsReady = false
             // Let queued saves finish, but never hold the close (or a macOS quit) hostage to a File
             // Provider that stalls: past the limit the snapshot is queued behind them instead.
-            if await waitForIO(atMost: flushTimeout) {
+            if await waitForIO(atMost: closeTimeout) {
                 await session.close()
             } else {
                 onLog?(.warn, "sidecar I/O still running at close; the history snapshot is queued behind it")
