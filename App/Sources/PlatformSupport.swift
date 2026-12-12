@@ -268,7 +268,7 @@ enum UnsavedCopyAlert {
         while let next = top?.presentedViewController { top = next }
         let alert = UIAlertController(
             title: title,
-            message: "A copy with all your annotations is in the Files app, under PDF Markup ▸ \(PDFBackups.folderName).",
+            message: "A copy with all your annotations is in the Files app, under DevPDF ▸ \(PDFBackups.folderName).",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "OK", style: .default))

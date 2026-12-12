@@ -1,6 +1,6 @@
 import Foundation
 
-/// Copies of PDFs kept by the app, in one folder the user can open (Mac: File ▸ Show PDF Backups; iPad: Files ▸ On My iPad ▸ PDF Markup).
+/// Copies of PDFs kept by the app, in one folder the user can open (Mac: File ▸ Show PDF Backups; iPad: Files ▸ On My iPad ▸ DevPDF).
 ///
 /// - `… original …`: the PDF as it was before this session's first save, because every annotation save rewrites the whole file.
 /// - `… unsaved annotations …`: the annotated PDF when it could not be written over the original.

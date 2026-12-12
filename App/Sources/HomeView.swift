@@ -54,7 +54,7 @@ struct HomeView: View {
                 }
             }
         }
-        .navigationTitle("PDF Markup")
+        .navigationTitle("DevPDF")
         #if os(iOS)
         // iOS has no View menu: the same Style Profile list (built-in profiles) in the toolbar.
         .toolbar {

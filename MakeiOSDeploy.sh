@@ -17,7 +17,7 @@
 set -euo pipefail
 
 # ── Project config ────────────────────────────────────────────────────────────
-APP_KEY="pdf-markup"            # repo name; names the log and DerivedData folder
+APP_KEY="pdf-dev"            # repo name; names the log and DerivedData folder
 KIND="xcode"                     # xcode | tauri
 PROJECT_REL="App/PDFMarkup.xcodeproj"    # .xcodeproj relative to the project root (xcode)
 SCHEME="PDFMarkup-iOS"              # iOS scheme (xcode); leave empty when TARGET is used

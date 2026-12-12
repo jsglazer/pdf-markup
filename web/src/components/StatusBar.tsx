@@ -25,7 +25,7 @@ export function StatusBar(p: { page: number; pageCount: number; mode: Mode; read
       </span>
       <span className="statusbar-spacer" />
       {version && (
-        <span className="statusbar-version" title="PDF Markup version">
+        <span className="statusbar-version" title="DevPDF version">
           v{version}
         </span>
       )}

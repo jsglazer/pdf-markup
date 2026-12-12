@@ -22,7 +22,7 @@ struct PDFMarkupApp: App {
                 if let library, let environment {
                     RootView(library: library, environment: environment)
                 } else if let startupError {
-                    Text("PDF Markup could not start: \(startupError)").padding()
+                    Text("DevPDF could not start: \(startupError)").padding()
                 } else {
                     ProgressView()
                 }
@@ -78,7 +78,7 @@ struct PDFMarkupApp: App {
         // Settings ▸ Style: Follow shared style, and one light and one dark profile.
         Settings {
             Form {
-                DSStyleSettingsSection(store: PDFStyle.store, appName: "PDF Markup")
+                DSStyleSettingsSection(store: PDFStyle.store, appName: "DevPDF")
             }
             .formStyle(.grouped)
             .frame(width: 460)
@@ -121,7 +121,7 @@ struct RootView: View {
                         }
                     }
                 }
-                .navigationTitle(tabs.focused?.pdfURL.lastPathComponent ?? "PDF Markup")
+                .navigationTitle(tabs.focused?.pdfURL.lastPathComponent ?? "DevPDF")
             }
         }
         .modifier(LibraryPresentations(library: library))

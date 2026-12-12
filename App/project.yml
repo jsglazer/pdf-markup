@@ -11,10 +11,10 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     ENABLE_USER_SCRIPT_SANDBOXING: NO
-    MARKETING_VERSION: 1.0.21
+    MARKETING_VERSION: 1.0.22
     CURRENT_PROJECT_VERSION: 1
     PRODUCT_BUNDLE_IDENTIFIER: com.jsglazer.pdf-markup
-    PRODUCT_NAME: PDF Markup
+    PRODUCT_NAME: DevPDF
     CODE_SIGN_STYLE: Automatic
     GENERATE_INFOPLIST_FILE: NO
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -47,7 +47,7 @@ targets:
     info:
       path: Generated/Info-iOS.plist
       properties:
-        CFBundleDisplayName: PDF Markup
+        CFBundleDisplayName: DevPDF
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSSupportsOpeningDocumentsInPlace: true
@@ -60,7 +60,7 @@ targets:
             LSItemContentTypes: [com.adobe.pdf]
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.jsglazer.pdf-markup.sidecar
-            UTTypeDescription: PDF Markup sidecar
+            UTTypeDescription: DevPDF sidecar
             UTTypeConformsTo: [public.json]
             UTTypeTagSpecification:
               public.filename-extension: [pdfmarkup]
@@ -103,7 +103,7 @@ targets:
     info:
       path: Generated/Info-macOS.plist
       properties:
-        CFBundleDisplayName: PDF Markup
+        CFBundleDisplayName: DevPDF
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
@@ -114,14 +114,14 @@ targets:
             LSItemContentTypes: [com.adobe.pdf]
           # The sidecar next to each PDF. NSIsRelatedItemType lets the macOS App Sandbox read and write
           # deck.pdfmarkup beside a deck.pdf the app opened, without a folder grant (Update003 1.0.11).
-          - CFBundleTypeName: PDF Markup sidecar
+          - CFBundleTypeName: DevPDF sidecar
             CFBundleTypeRole: Editor
             LSHandlerRank: None
             NSIsRelatedItemType: true
             LSItemContentTypes: [com.jsglazer.pdf-markup.sidecar]
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.jsglazer.pdf-markup.sidecar
-            UTTypeDescription: PDF Markup sidecar
+            UTTypeDescription: DevPDF sidecar
             UTTypeConformsTo: [public.json]
             UTTypeTagSpecification:
               public.filename-extension: [pdfmarkup]

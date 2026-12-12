@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
-APP_NAME="PDF Markup"
+APP_NAME="DevPDF"
 SCHEME="PDFMarkup-macOS"
 PROJECT="App/PDFMarkup.xcodeproj"
 ENTITLEMENTS="App/Generated/PDFMarkup-macOS.entitlements"
@@ -27,10 +27,10 @@ VERSION="$(awk '/MARKETING_VERSION:/ {print $2; exit}' App/project.yml)"
 DIST="$ROOT/dist"
 DERIVED="$ROOT/.build/xcode-release"
 APP="$DIST/$APP_NAME.app"
-DMG="$DIST/PDF-Markup-${VERSION}.dmg"
+DMG="$DIST/DevPDF-${VERSION}.dmg"
 mkdir -p "$DIST"
 
-echo "==> pdf-markup packager (version $VERSION)"
+echo "==> DevPDF packager (version $VERSION)"
 
 # 1. Regenerate the Xcode project (and the entitlements file) from App/project.yml.
 echo "==> xcodegen generate"
@@ -88,7 +88,7 @@ if [ "$SIGNED_REAL" = 1 ] && [ -z "${SKIP_NOTARIZE:-}" ]; then
 fi
 if [ "$SIGNED_REAL" = 1 ] && [ -z "${SKIP_NOTARIZE:-}" ] && [ -n "${NOTARY_PROFILE:-}" ] && have_profile "$NOTARY_PROFILE"; then
     echo "==> notarizing the app via profile '$NOTARY_PROFILE'"
-    ZIP="$DIST/PDF-Markup-notarize.zip"
+    ZIP="$DIST/DevPDF-notarize.zip"
     /usr/bin/ditto -c -k --keepParent "$APP" "$ZIP"
     xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$APP"
@@ -104,7 +104,7 @@ STAGE="$(mktemp -d)"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -volname "PDF Markup $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "DevPDF $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGE"
 [ -f "$DMG" ] || { echo "hdiutil produced no DMG at $DMG" >&2; exit 1; }
 
