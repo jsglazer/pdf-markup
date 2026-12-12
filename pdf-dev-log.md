@@ -1,6 +1,6 @@
-# pdf-markup log
+# pdf-dev log
 
-Post-build activity log (no UpdateNNN.md exists yet). Build-cycle history is in `~/VaultDEV/2-Projects/Apps/pdf-markup/BuildLog.md`.
+Post-build activity log (no UpdateNNN.md exists yet). Build-cycle history is in `~/VaultDEV/2-Projects/Apps/pdf-dev/BuildLog.md`.
 
 ## 2026-11-11 — macOS DMG for local testing
 
